@@ -25,6 +25,13 @@ type SMTP struct {
 	Timeout  time.Duration `yaml:"timeout"`
 }
 
+type Download struct {
+	MaxAttempts    int           `yaml:"max_attempts"`
+	AttemptTimeout time.Duration `yaml:"attempt_timeout"`
+	InitialBackoff time.Duration `yaml:"initial_backoff"`
+	MaxBackoff     time.Duration `yaml:"max_backoff"`
+}
+
 type Conversion struct {
 	MaxAttempts    int           `yaml:"max_attempts"`
 	AttemptTimeout time.Duration `yaml:"attempt_timeout"`
@@ -52,6 +59,7 @@ type Config struct {
 	OPDS struct {
 		Catalogs []Catalog `yaml:"catalogs"`
 	} `yaml:"opds"`
+	Download   Download   `yaml:"download"`
 	Conversion Conversion `yaml:"conversion"`
 	SMTP       SMTP       `yaml:"smtp"`
 	Auth       struct {
@@ -77,7 +85,10 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("read config: %w", err)
 	}
 
-	cfg := Config{Conversion: Conversion{MaxAttempts: 2, AttemptTimeout: time.Minute}}
+	cfg := Config{
+		Conversion: Conversion{MaxAttempts: 2, AttemptTimeout: time.Minute},
+		Download:   Download{MaxAttempts: 20, AttemptTimeout: 5 * time.Minute, InitialBackoff: time.Second, MaxBackoff: time.Minute},
+	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&cfg); err != nil {
@@ -111,6 +122,12 @@ func Load(path string) (Config, error) {
 	}
 	if password := os.Getenv("SMTP_PASSWORD"); password != "" {
 		cfg.SMTP.Password = password
+	}
+	if cfg.Download.MaxAttempts < 1 || cfg.Download.AttemptTimeout <= 0 || cfg.Download.InitialBackoff <= 0 {
+		return Config{}, errors.New("download.max_attempts, download.attempt_timeout and download.initial_backoff must be positive")
+	}
+	if cfg.Download.MaxBackoff < cfg.Download.InitialBackoff {
+		return Config{}, errors.New("download.max_backoff must be at least download.initial_backoff")
 	}
 	if cfg.Conversion.MaxAttempts < 1 || cfg.Conversion.AttemptTimeout <= 0 {
 		return Config{}, errors.New("conversion.max_attempts and conversion.attempt_timeout must be positive")

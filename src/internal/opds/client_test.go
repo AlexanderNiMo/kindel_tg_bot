@@ -34,7 +34,7 @@ func TestSearchAcrossCatalogsAndDownloadOrigins(t *testing.T) {
 			if r.URL.Query().Get("query") != terms {
 				t.Error("wrong query")
 			}
-			_, _ = fmt.Fprintf(w, `{"groups":[{"publications":[{"metadata":{"title":{"ru":"Книга"},"author":["Петров",{"name":"Иванов"}]},"links":[{"rel":"http://opds-spec.org/acquisition","href":"fb2","type":"application/fb2+xml"},{"rel":["http://opds-spec.org/acquisition/open-access"],"href":"download","type":"application/epub+zip"}]},{"metadata":{"title":"External FB2"},"links":[{"rel":"http://opds-spec.org/acquisition","href":"%s/book.fb2"}]},{"metadata":{"title":"Preview"},"links":[{"rel":"http://opds-spec.org/acquisition/sample","href":"preview.epub"}]}]}]}`, cdn.URL)
+			_, _ = fmt.Fprintf(w, `{"groups":[{"publications":[{"metadata":{"title":{"ru":"Книга Тест + & /"},"author":["Петров",{"name":"Иванов"}]},"links":[{"rel":"http://opds-spec.org/acquisition","href":"fb2","type":"application/fb2+xml"},{"rel":["http://opds-spec.org/acquisition/open-access"],"href":"download","type":"application/epub+zip"}]},{"metadata":{"title":"External FB2 Тест + & /"},"links":[{"rel":"http://opds-spec.org/acquisition","href":"%s/book.fb2"}]},{"metadata":{"title":"Preview"},"links":[{"rel":"http://opds-spec.org/acquisition/sample","href":"preview.epub"}]}]}]}`, cdn.URL)
 		case "/catalog/download":
 			http.Redirect(w, r, cdn.URL+"/book", http.StatusTemporaryRedirect)
 		default:
@@ -71,7 +71,7 @@ func TestSearchAcrossCatalogsAndDownloadOrigins(t *testing.T) {
 	if len(books) != 3 || len(failed) != 1 || failed[0] != "Offline" {
 		t.Fatalf("books=%d failed=%v", len(books), failed)
 	}
-	if books[0].Author != "Петров, Иванов" || books[0].Title != "Книга" || books[0].Extension != ".epub" || books[2].Extension != ".fb2" {
+	if books[0].Author != "Петров, Иванов" || books[0].Title != "Книга Тест + & /" || books[0].Extension != ".epub" || books[2].Extension != ".fb2" {
 		t.Fatal("incorrect metadata or acquisition link")
 	}
 	if _, err := books[0].Download(t.Context(), io.Discard); err == nil || downloads.Load() != 0 {

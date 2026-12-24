@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"time"
@@ -12,13 +11,11 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
-
-	"kindell_send_tg_bot/src/internal/opds"
 )
 
 type searchResults struct {
 	expires time.Time
-	books   map[string]opds.Book
+	choices map[string]libraryChoice
 }
 
 type selections struct {
@@ -26,7 +23,7 @@ type selections struct {
 	users map[int64]searchResults
 }
 
-func (s *selections) store(id int64, books []opds.Book) []string {
+func (s *selections) store(id int64, choices []libraryChoice) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
@@ -35,35 +32,37 @@ func (s *selections) store(id int64, books []opds.Book) []string {
 			delete(s.users, user)
 		}
 	}
-	cache := searchResults{expires: now.Add(15 * time.Minute), books: make(map[string]opds.Book, len(books))}
+	cache := searchResults{expires: now.Add(15 * time.Minute), choices: make(map[string]libraryChoice, len(choices))}
 	var keys []string
-	for _, b := range books {
+	for _, choice := range choices {
 		key := "opds:" + rand.Text()
-		cache.books[key] = b
+		cache.choices[key] = choice
 		keys = append(keys, key)
 	}
 	s.users[id] = cache
 	return keys
 }
 
-func (s *selections) take(id int64, key string) (opds.Book, bool) {
+func (s *selections) take(id int64, key string) (libraryChoice, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cache := s.users[id]
 	if !cache.expires.After(time.Now()) {
 		delete(s.users, id)
-		return opds.Book{}, false
+		return libraryChoice{}, false
 	}
-	b, ok := cache.books[key]
-	delete(cache.books, key)
-	return b, ok
+	choice, ok := cache.choices[key]
+	if choice.book != nil {
+		delete(cache.choices, key)
+	}
+	return choice, ok
 }
 
 func (h *commands) help() string {
 	if len(h.catalogs.Names()) == 0 {
 		return accessGranted
 	}
-	return accessGranted + "\nПоиск книг: /search запрос. Список библиотек: /libraries."
+	return accessGranted + "\nПо названию: /search название. По автору и сериям: /author фамилия. Список библиотек: /libraries."
 }
 
 func label(s string, limit int) string {
@@ -93,10 +92,22 @@ func (h *commands) libraryCommand(ctx context.Context, id int64, command, query 
 		return "Администратор ещё не подключил библиотеки OPDS.", nil, nil
 	}
 	if command == "/libraries" {
-		return "Библиотеки OPDS:\n" + labelList(names) + "\nДля поиска введите /search запрос.", nil, nil
+		return "Библиотеки OPDS:\n" + labelList(names) + "\nПо названию: /search название. По автору и сериям: /author фамилия.", nil, nil
 	}
 	if query == "" || len([]rune(query)) > 256 {
-		return "Введите /search и запрос длиной до 256 символов.", nil, nil
+		return "Введите " + command + " и запрос длиной до 256 символов.", nil, nil
+	}
+	if command == "/author" {
+		authors, failed := h.catalogs.SearchAuthors(ctx, query)
+		if len(failed) == len(names) {
+			return "Не удалось выполнить поиск авторов в библиотеках. Попробуйте позже.", nil, nil
+		}
+		menu := authorMenu(authors)
+		if len(failed) > 0 {
+			menu.heading += fmt.Sprintf("\nБиблиотек с ошибкой поиска: %d.", len(failed))
+		}
+		text, kb := h.renderMenu(id, menu)
+		return text, kb, nil
 	}
 	books, failed := h.catalogs.Search(ctx, query)
 	if len(failed) == len(names) {
@@ -114,7 +125,11 @@ func (h *commands) libraryCommand(ctx context.Context, id int64, command, query 
 	if len(books) == 0 {
 		return msg.String(), nil, nil
 	}
-	keys := h.picks.store(id, books)
+	choices := make([]libraryChoice, 0, len(books))
+	for _, b := range books {
+		choices = append(choices, bookChoice(b))
+	}
+	keys := h.picks.store(id, choices)
 	kb := &models.InlineKeyboardMarkup{}
 	for i, b := range books {
 		fmt.Fprintf(&msg, "\n%d. %s", i+1, label(b.Title, 72))
@@ -146,13 +161,13 @@ func (h *commands) handleSelection(ctx context.Context, client *bot.Bot, q *mode
 		return
 	}
 	m := q.Message.Message
-	notice := "Кнопка устарела. Повторите /search."
-	var selected opds.Book
+	notice := "Кнопка устарела. Повторите /search или /author."
+	var choice libraryChoice
 	var ok bool
 	if m != nil && m.Chat.Type == models.ChatTypePrivate && m.Chat.ID == q.From.ID && q.From.ID > 0 {
-		selected, ok = h.picks.take(q.From.ID, q.Data)
+		choice, ok = h.picks.take(q.From.ID, q.Data)
 		if ok {
-			notice = "Проверяю книгу…"
+			notice = ""
 		}
 	}
 	if _, err := client.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID, Text: notice}); err != nil {
@@ -161,10 +176,15 @@ func (h *commands) handleSelection(ctx context.Context, client *bot.Bot, q *mode
 	if !ok {
 		return
 	}
+	if choice.open != nil {
+		h.openMenu(ctx, client, q.From.ID, choice)
+		return
+	}
+	selected := choice.book
 	to, text, err := h.kindleAddress(ctx, q.From.ID)
 	if err == nil && text == "" {
 		name := strings.NewReplacer("/", "-", "\\", "-").Replace(label(selected.Title, 80)) + selected.Extension
-		text, err = h.deliverBook(ctx, to, name, "Не удалось скачать книгу из библиотеки.", func(w io.Writer) (int64, error) { return selected.Download(ctx, w) })
+		text, err = h.deliverBook(ctx, to, name, selected.Library, "Не удалось скачать книгу из библиотеки.", selected.Download)
 	}
 	if err != nil {
 		h.logger.ErrorContext(ctx, "OPDS delivery failed", "library", selected.Library, "error", err)

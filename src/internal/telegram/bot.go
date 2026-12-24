@@ -25,14 +25,15 @@ import (
 const accessGranted = "Доступ активен. Чтобы задать или изменить Kindle-адрес, отправьте /email reader@kindle.com."
 
 type commands struct {
-	catalogs  *opds.Client
-	picks     selections
-	downloads *http.Client
-	converter *conversion.Client
-	sender    *mailer.Sender
-	users     *storage.Users
-	tokens    *auth.Tokens
-	logger    *slog.Logger
+	catalogs       *opds.Client
+	picks          selections
+	downloads      *http.Client
+	downloadPolicy config.Download
+	converter      *conversion.Client
+	sender         *mailer.Sender
+	users          *storage.Users
+	tokens         *auth.Tokens
+	logger         *slog.Logger
 }
 
 func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens *auth.Tokens, sender *mailer.Sender, converter *conversion.Client, catalogs *opds.Client) (*bot.Bot, error) {
@@ -45,11 +46,10 @@ func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens
 	}
 	downloads := &http.Client{
 		Transport:     transport,
-		Timeout:       2 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	logger = logger.With("component", "telegram")
-	h := commands{catalogs: catalogs, picks: selections{users: make(map[int64]searchResults)}, downloads: downloads, users: users, tokens: tokens, logger: logger, sender: sender, converter: converter}
+	h := commands{catalogs: catalogs, picks: selections{users: make(map[int64]searchResults)}, downloads: downloads, downloadPolicy: cfg.Download, users: users, tokens: tokens, logger: logger, sender: sender, converter: converter}
 	return bot.New(cfg.Telegram.Token,
 		bot.WithHTTPClient(time.Minute, &http.Client{Transport: transport, Timeout: time.Minute}),
 		bot.WithSkipGetMe(), // Checked by the Fx start hook.
@@ -75,7 +75,7 @@ func (h *commands) handle(ctx context.Context, client *bot.Bot, update *models.U
 		argument = strings.TrimSpace(command[i:])
 		command = command[:i]
 	}
-	if m.Document == nil && command != "/start" && command != "/auth" && command != "/email" && command != "/libraries" && command != "/search" {
+	if m.Document == nil && command != "/start" && command != "/auth" && command != "/email" && command != "/libraries" && command != "/search" && command != "/author" {
 		return
 	}
 	var keyboard *models.InlineKeyboardMarkup
@@ -84,7 +84,7 @@ func (h *commands) handle(ctx context.Context, client *bot.Bot, update *models.U
 		var err error
 		if m.Document != nil {
 			text, err = h.sendDocument(ctx, client, m.From.ID, m.Document)
-		} else if command == "/libraries" || command == "/search" {
+		} else if command == "/libraries" || command == "/search" || command == "/author" {
 			text, keyboard, err = h.libraryCommand(ctx, m.From.ID, command, argument)
 		} else {
 			text, err = h.respond(ctx, m.From.ID, command, argument)

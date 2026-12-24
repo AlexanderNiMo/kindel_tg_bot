@@ -40,6 +40,7 @@ func TestRegistrationAndRestart(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "bot.yaml")
 	dbPath := filepath.Join(t.TempDir(), "bot.db")
 	cfg := fmt.Sprintf("database: {path: %q}\nauth: {signing_key: %q}\n", dbPath, strings.Repeat("x", 32))
+	cfg += "download: {initial_backoff: 1ms}\n"
 	box := openMailbox(t)
 	cfg += fmt.Sprintf("smtp: {host: 127.0.0.1, port: %d, tls: none, from: sender@example.org, timeout: 5s}\n", box.port)
 	t.Setenv("SMTP_PASSWORD", "")
@@ -82,9 +83,15 @@ func TestRegistrationAndRestart(t *testing.T) {
 			lookups.Add(1)
 			result = map[string]any{"file_id": r.FormValue("file_id"), "file_path": "books/" + r.FormValue("file_id")}
 		case "good", "damaged", "oversized", "fiction":
-			downloads.Add(1)
+			attempt := downloads.Add(1)
 			switch path.Base(r.URL.Path) {
 			case "good":
+				if attempt == 1 {
+					// Advertise a longer transfer, then drop the connection mid-body.
+					w.Header().Set("Content-Length", strconv.Itoa(2*len(book)+1))
+					_, _ = w.Write(bytes.Repeat([]byte("x"), 2*len(book)))
+					return
+				}
 				_, _ = w.Write(book)
 			case "fiction":
 				_, _ = w.Write(fb2)
@@ -217,6 +224,9 @@ func TestRegistrationAndRestart(t *testing.T) {
 		}
 		check(t, message{42, doc, "private"}, "Письмо отправлено на changed@kindle.com")
 		box.checkBook(t, "changed@kindle.com", filename, book)
+		if downloads.Load() != 2 {
+			t.Fatalf("expected one retry of the interrupted Telegram download, got %d attempts", downloads.Load())
+		}
 		check(t, message{44, doc, "private"}, "Письмо отправлено на second@kindle.com")
 		box.checkBook(t, "second@kindle.com", filename, book)
 		bad := doc
@@ -268,20 +278,39 @@ func TestRegistrationAndRestart(t *testing.T) {
 	})
 	t.Run("OPDS search and Kindle delivery", func(t *testing.T) {
 		box.mode.Store("accept")
-		var requests atomic.Int32
+		var requests, acquisitions atomic.Int32
 		lib := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests.Add(1)
 			switch r.URL.Path {
 			case "/opds":
-				_, _ = io.WriteString(w, `<feed><link rel="search" href="open.xml" type="application/opensearchdescription+xml"/></feed>`)
+				_, _ = io.WriteString(w, `<feed><link rel="search" href="open.xml" type="application/opensearchdescription+xml"/><link rel="search" href="directory?q={searchTerms}" type="application/atom+xml"/></feed>`)
 			case "/open.xml":
 				_, _ = io.WriteString(w, `<OpenSearchDescription><Url type="application/atom+xml" template="search?q={searchTerms}"/></OpenSearchDescription>`)
 			case "/search":
-				if r.URL.Query().Get("q") != "Лев & мир" {
+				if r.URL.Query().Get("q") != "рассказы" {
 					t.Error("wrong OPDS search terms")
 				}
 				_, _ = io.WriteString(w, `<feed><entry><title>Рассказы</title><author><name>Автор</name></author><link rel="http://opds-spec.org/acquisition" href="book" type="application/epub+zip"/></entry></feed>`)
+			case "/directory":
+				if r.URL.Query().Get("q") != "Лев" {
+					t.Error("wrong author search terms")
+				}
+				_, _ = io.WriteString(w, `<feed><entry><id>tag:search:author</id><title>Поиск авторов</title><link href="people" type="application/atom+xml"/></entry></feed>`)
+			case "/people":
+				_, _ = io.WriteString(w, `<feed><entry><title>Лев Первый</title><link href="other"/></entry><entry><title>Лев Второй</title><link href="writer"/></entry></feed>`)
+			case "/writer":
+				_, _ = io.WriteString(w, `<feed><entry><title>Об авторе</title><link href="bio"/></entry><entry><id>tag:author:2:sequences</id><title>Книги по сериям</title><link href="series"/></entry></feed>`)
+			case "/series":
+				_, _ = io.WriteString(w, `<feed><link rel="next" href="more"/><entry><title>Первая серия</title><link href="different"/></entry></feed>`)
+			case "/more":
+				_, _ = io.WriteString(w, `<feed><entry><title>Вторая серия</title><link href="volumes"/></entry></feed>`)
+			case "/volumes":
+				_, _ = io.WriteString(w, `<feed><entry><title>Том первый</title><link rel="http://opds-spec.org/acquisition" href="book" type="application/epub+zip"/></entry></feed>`)
 			case "/book":
+				if acquisitions.Add(1) == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
 				_, _ = w.Write(book)
 			default:
 				http.NotFound(w, r)
@@ -299,7 +328,7 @@ func TestRegistrationAndRestart(t *testing.T) {
 		if requests.Load() != 0 {
 			t.Fatal("unexpected OPDS request before authorized search")
 		}
-		check(t, message{42, "/search Лев & мир", "private"}, "Рассказы — Автор (Полка, EPUB)")
+		check(t, message{42, "/search рассказы", "private"}, "Рассказы — Автор (Полка, EPUB)")
 		var kb models.InlineKeyboardMarkup
 		select {
 		case kb = <-buttons:
@@ -314,9 +343,41 @@ func TestRegistrationAndRestart(t *testing.T) {
 		check(t, message{42, key, "private"}, "Письмо отправлено на changed@kindle.com")
 		box.checkBook(t, "changed@kindle.com", "Рассказы.epub", book)
 		check(t, message{42, key, "private"}, "устарела")
-		if requests.Load() != 4 {
+		if requests.Load() != 5 || acquisitions.Load() != 2 {
 			t.Fatalf("unexpected OPDS request count: %d", requests.Load())
 		}
+		button := func(name string) bookSelection {
+			t.Helper()
+			select {
+			case kb := <-buttons:
+				for _, row := range kb.InlineKeyboard {
+					for _, btn := range row {
+						if strings.Contains(btn.Text, name) {
+							return bookSelection(btn.CallbackData)
+						}
+					}
+				}
+				t.Fatalf("missing button %s", name)
+			case <-time.After(time.Second):
+				t.Fatal("missing author keyboard")
+			}
+			return ""
+		}
+		check(t, message{43, "/author Лев", "private"}, "Ваш Telegram ID")
+		check(t, message{42, "/author Лев", "group"}, "личный чат")
+		check(t, message{42, "/author Лев", "private"}, "Выберите автора")
+		authorKey := button("Лев Второй")
+		check(t, message{44, authorKey, "private"}, "устарела")
+		check(t, message{42, authorKey, "private"}, "Серии автора «Лев Второй»")
+		check(t, message{42, button("Дальше"), "private"}, "Серии автора «Лев Второй»")
+		check(t, message{42, button("Вторая серия"), "private"}, "Книги серии «Вторая серия»")
+		check(t, message{42, button("Назад"), "private"}, "Серии автора")
+		check(t, message{42, button("Вторая серия"), "private"}, "Книги серии")
+		bookKey := button("Том первый")
+		check(t, message{42, bookKey, "private"}, "Письмо отправлено на changed@kindle.com")
+		box.checkBook(t, "changed@kindle.com", "Том первый.epub", book)
+		check(t, message{42, bookKey, "private"}, "устарела")
+
 	})
 	t.Run("restart with existing database", func(t *testing.T) {
 		// Even invalidating every outstanding token leaves registered users authenticated.

@@ -19,16 +19,19 @@ import (
 )
 
 type link struct {
-	Href string `xml:"href,attr" json:"href"`
-	Type string `xml:"type,attr" json:"type"`
-	Rel  string `xml:"rel,attr" json:"-"`
-	Base string `xml:"http://www.w3.org/XML/1998/namespace base,attr" json:"-"`
+	Title string `xml:"title,attr"`
+	Href  string `xml:"href,attr" json:"href"`
+	Type  string `xml:"type,attr" json:"type"`
+	Rel   string `xml:"rel,attr" json:"-"`
+	Base  string `xml:"http://www.w3.org/XML/1998/namespace base,attr" json:"-"`
 }
 
 type entry struct {
-	Title, Author string
-	Links         []link
-	Base          string
+	ID              string
+	Authors, Series []string
+	Title, Author   string
+	Links           []link
+	Base            string
 }
 
 type feed struct {
@@ -47,7 +50,9 @@ func readFeed(data []byte) (feed, error) {
 		Base    string   `xml:"http://www.w3.org/XML/1998/namespace base,attr"`
 		Links   []link   `xml:"link"`
 		Entries []struct {
+			ID      string   `xml:"id"`
 			Title   string   `xml:"title"`
+			Series  string   `xml:"http://calibre.kovidgoyal.net/2009/metadata series"`
 			Authors []string `xml:"author>name"`
 			Links   []link   `xml:"link"`
 			Base    string   `xml:"http://www.w3.org/XML/1998/namespace base,attr"`
@@ -58,7 +63,7 @@ func readFeed(data []byte) (feed, error) {
 	}
 	f := feed{Links: atom.Links, Base: atom.Base}
 	for _, a := range atom.Entries {
-		f.Entries = append(f.Entries, entry{a.Title, strings.Join(a.Authors, ", "), a.Links, a.Base})
+		f.Entries = append(f.Entries, entry{ID: a.ID, Title: a.Title, Authors: a.Authors, Author: strings.Join(a.Authors, ", "), Series: []string{a.Series}, Links: a.Links, Base: a.Base})
 	}
 	return f, nil
 }
@@ -87,8 +92,9 @@ func linksFromJSON(raw []jsonLink) []link {
 
 type publication struct {
 	Metadata struct {
-		Title  json.RawMessage
-		Author json.RawMessage
+		Title     json.RawMessage
+		Author    json.RawMessage
+		BelongsTo struct{ Series json.RawMessage }
 	}
 	Links []jsonLink
 }
@@ -111,11 +117,11 @@ func localized(raw json.RawMessage) string {
 	return ""
 }
 
-func contributors(raw json.RawMessage) string {
+func contributorNames(raw json.RawMessage) []string {
 	items := []json.RawMessage{raw}
 	if len(raw) > 0 && raw[0] == '[' {
 		if err := json.Unmarshal(raw, &items); err != nil {
-			return ""
+			return nil
 		}
 	}
 	var names []string
@@ -133,7 +139,7 @@ func contributors(raw json.RawMessage) string {
 			names = append(names, name)
 		}
 	}
-	return strings.Join(names, ", ")
+	return names
 }
 
 func readJSONFeed(data []byte) (feed, error) {
@@ -150,7 +156,8 @@ func readJSONFeed(data []byte) (feed, error) {
 		raw.Publications = append(raw.Publications, g.Publications...)
 	}
 	for _, p := range raw.Publications {
-		f.Entries = append(f.Entries, entry{Title: localized(p.Metadata.Title), Author: contributors(p.Metadata.Author), Links: linksFromJSON(p.Links)})
+		authors := contributorNames(p.Metadata.Author)
+		f.Entries = append(f.Entries, entry{Title: localized(p.Metadata.Title), Authors: authors, Author: strings.Join(authors, ", "), Series: contributorNames(p.Metadata.BelongsTo.Series), Links: linksFromJSON(p.Links)})
 	}
 	return f, nil
 }
@@ -171,19 +178,28 @@ func resolve(base *url.URL, refs ...string) (*url.URL, error) {
 var variable = regexp.MustCompile(`\{([^{}]+)\}`)
 
 // OpenSearch uses {searchTerms}; OPDS 2 uses RFC 6570 query expansion.
-func expand(template, query string) (string, bool) {
+func expand(template, query, field string) (string, bool) {
 	used := false
 	invalid := false
 	expanded := variable.ReplaceAllStringFunc(template, func(token string) string {
 		expr := token[1 : len(token)-1]
 		if expr[0] == '?' || expr[0] == '&' {
-			for _, name := range strings.Split(expr[1:], ",") {
+			vars := strings.Split(expr[1:], ",")
+			if slices.Contains(vars, field) {
+				used = true
+				return expr[:1] + field + "=" + url.QueryEscape(query)
+			}
+			for _, name := range vars {
 				if name == "query" || name == "searchTerms" {
 					used = true
 					return expr[:1] + name + "=" + url.QueryEscape(query)
 				}
 			}
 			return ""
+		}
+		if strings.TrimSuffix(strings.TrimPrefix(expr, "atom:"), "?") == field {
+			used = true
+			return strings.ReplaceAll(url.QueryEscape(query), "+", "%20")
 		}
 		if expr == "searchTerms" || expr == "searchTerms?" || expr == "query" {
 			used = true
@@ -198,13 +214,38 @@ func expand(template, query string) (string, bool) {
 }
 
 func (c *catalog) search(ctx context.Context, query string) ([]Book, error) {
+	results, base, err := c.searchFeed(ctx, query, "title")
+	if err != nil {
+		return nil, err
+	}
+	// Keyword-only catalogs may also match the author or description.
+	results.Entries = slices.DeleteFunc(results.Entries, func(e entry) bool { return !matchesWords(e.Title, query) })
+	return c.books(results, base, ResultLimit), nil
+}
+
+func (c *catalog) searchFeed(ctx context.Context, query, field string) (feed, *url.URL, error) {
 	data, base, err := c.metadata(ctx, c.root)
 	if err != nil {
-		return nil, fmt.Errorf("open catalog: %w", err)
+		return feed{}, nil, fmt.Errorf("open catalog: %w", err)
 	}
 	root, err := readFeed(data)
 	if err != nil {
-		return nil, err
+		return feed{}, nil, err
+	}
+	// An Atom catalog can advertise a navigation search as well as a book-only OpenSearch descriptor.
+	if field == "author" {
+		// Keep the advertised order within each group.
+		direct := make([]link, 0, len(root.Links))
+		var descriptors []link
+		for _, l := range root.Links {
+			media, _, _ := mime.ParseMediaType(l.Type)
+			if media == "application/opensearchdescription+xml" {
+				descriptors = append(descriptors, l)
+			} else {
+				direct = append(direct, l)
+			}
+		}
+		root.Links = append(direct, descriptors...)
 	}
 	for _, l := range root.Links {
 		if !hasRel(l.Rel, "search") || l.Href == "" {
@@ -212,46 +253,46 @@ func (c *catalog) search(ctx context.Context, query string) ([]Book, error) {
 		}
 		scope, err := resolve(base, root.Base, l.Base)
 		if err != nil {
-			return nil, err
+			return feed{}, nil, err
 		}
 		template := l.Href
 		media, _, _ := mime.ParseMediaType(l.Type)
 		if media == "application/opensearchdescription+xml" {
 			descriptor, err := resolve(scope, l.Href)
 			if err != nil {
-				return nil, err
+				return feed{}, nil, err
 			}
 			data, scope, err = c.metadata(ctx, descriptor)
 			if err != nil {
-				return nil, fmt.Errorf("read OpenSearch descriptor: %w", err)
+				return feed{}, nil, fmt.Errorf("read OpenSearch descriptor: %w", err)
 			}
-			template, err = openSearchTemplate(data, query)
+			template, err = openSearchTemplate(data, query, field)
 			if err != nil {
-				return nil, err
+				return feed{}, nil, err
 			}
 		}
-		href, ok := expand(template, query)
+		href, ok := expand(template, query, field)
 		if !ok {
 			continue
 		}
 		target, err := resolve(scope, href)
 		if err != nil {
-			return nil, err
+			return feed{}, nil, err
 		}
 		data, base, err = c.metadata(ctx, target)
 		if err != nil {
-			return nil, fmt.Errorf("fetch search results: %w", err)
+			return feed{}, nil, fmt.Errorf("fetch search results: %w", err)
 		}
 		results, err := readFeed(data)
 		if err != nil {
-			return nil, err
+			return feed{}, nil, err
 		}
-		return c.books(results, base), nil
+		return results, base, nil
 	}
-	return nil, errors.New("catalog has no supported search link")
+	return feed{}, nil, errors.New("catalog has no supported search link")
 }
 
-func openSearchTemplate(data []byte, query string) (string, error) {
+func openSearchTemplate(data []byte, query, field string) (string, error) {
 	var desc struct {
 		XMLName xml.Name `xml:"OpenSearchDescription"`
 		URLs    []struct {
@@ -266,7 +307,7 @@ func openSearchTemplate(data []byte, query string) (string, error) {
 	for _, u := range desc.URLs {
 		t, _, _ := mime.ParseMediaType(u.Type)
 		if t == "application/atom+xml" || t == "application/opds+json" {
-			if _, ok := expand(u.Template, query); ok {
+			if _, ok := expand(u.Template, query, field); ok {
 				return u.Template, nil
 			}
 		}
@@ -283,7 +324,7 @@ func hasRel(rels, want string) bool {
 	return false
 }
 
-func (c *catalog) books(f feed, base *url.URL) []Book {
+func (c *catalog) books(f feed, base *url.URL, limit int) []Book {
 	const acquisition = "http://opds-spec.org/acquisition"
 	var out []Book
 	for _, e := range f.Entries {
@@ -319,7 +360,7 @@ func (c *catalog) books(f feed, base *url.URL) []Book {
 		}
 		if b.link != nil {
 			out = append(out, b)
-			if len(out) >= ResultLimit {
+			if limit > 0 && len(out) >= limit {
 				break
 			}
 		}

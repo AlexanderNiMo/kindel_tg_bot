@@ -70,7 +70,7 @@ func newClient(cfg config.Config, logger *slog.Logger) (*Client, error) {
 		if err != nil {
 			return nil, fmt.Errorf("opds.catalogs[%d]: %w", i, err)
 		}
-		c.http = &http.Client{Transport: transport, Timeout: 2 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		c.http = &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 || !c.allowed(req.URL) {
 				return errors.New("redirect outside catalog origins or redirect limit reached")
 			}
@@ -106,7 +106,7 @@ func (c *catalog) get(ctx context.Context, u *url.URL) (*http.Response, error) {
 		return nil, diagnostic.Describe(reason, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		err = fmt.Errorf("catalog returned HTTP %d", resp.StatusCode)
+		err = fmt.Errorf("catalog returned %w", book.HTTPError(resp))
 		diagnostic.Close(resp.Body, "close catalog response", &err)
 		return nil, err
 	}
@@ -114,6 +114,8 @@ func (c *catalog) get(ctx context.Context, u *url.URL) (*http.Response, error) {
 }
 
 func (c *catalog) metadata(ctx context.Context, u *url.URL) (data []byte, base *url.URL, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	resp, err := c.get(ctx, u)
 	if err != nil {
 		return nil, nil, err
@@ -141,30 +143,12 @@ func (b Book) Download(ctx context.Context, dst io.Writer) (n int64, err error) 
 
 // Search queries libraries independently and interleaves their results in config order.
 func (c *Client) Search(ctx context.Context, query string) ([]Book, []string) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	type batch struct {
-		books []Book
-		err   error
-	}
-	batches := make([]batch, len(c.catalogs))
-	var wg sync.WaitGroup
-	for i, lib := range c.catalogs {
-		wg.Go(func() { batches[i].books, batches[i].err = lib.search(ctx, query) })
-	}
-	wg.Wait()
-	var failed []string
-	for i, b := range batches {
-		if b.err != nil {
-			failed = append(failed, c.catalogs[i].name)
-			c.logger.WarnContext(ctx, "OPDS search failed", "library", c.catalogs[i].name, "error", b.err)
-		}
-	}
+	batches, failed := queryCatalogs(ctx, c, 15*time.Second, "OPDS search failed", func(ctx context.Context, lib *catalog) ([]Book, error) { return lib.search(ctx, query) })
 	var books []Book
 	for j := 0; j < ResultLimit; j++ {
 		for _, b := range batches {
-			if j < len(b.books) {
-				books = append(books, b.books[j])
+			if j < len(b) {
+				books = append(books, b[j])
 				if len(books) == ResultLimit {
 					return books, failed
 				}
@@ -172,4 +156,25 @@ func (c *Client) Search(ctx context.Context, query string) ([]Book, []string) {
 		}
 	}
 	return books, failed
+}
+
+func queryCatalogs[T any](ctx context.Context, c *Client, timeout time.Duration, failure string, query func(context.Context, *catalog) (T, error)) ([]T, []string) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	results := make([]T, len(c.catalogs))
+	errs := make([]error, len(c.catalogs))
+	var wg sync.WaitGroup
+	for i, lib := range c.catalogs {
+		wg.Go(func() { results[i], errs[i] = query(ctx, lib) })
+	}
+	wg.Wait()
+	var failed []string
+	for i, err := range errs {
+		if err != nil {
+			name := c.catalogs[i].name
+			failed = append(failed, name)
+			c.logger.WarnContext(ctx, failure, "library", name, "error", err)
+		}
+	}
+	return results, failed
 }

@@ -19,6 +19,11 @@ smtp:
   username: ""
   password: "" # or set SMTP_PASSWORD
   timeout: 2m
+download:
+  max_attempts: 20 # includes the initial attempt
+  attempt_timeout: 5m
+  initial_backoff: 1s
+  max_backoff: 60s
 conversion:
   max_attempts: 2
   attempt_timeout: 1m

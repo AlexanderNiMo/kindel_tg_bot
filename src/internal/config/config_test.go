@@ -18,6 +18,10 @@ func TestLoad(t *testing.T) {
 		{"env overrides secret", document, "env-token", "env-token", ""},
 		{"env supplies missing secret", "log: {level: warn}", "env-token", "env-token", ""},
 		{"admin without telegram", "log: {level: warn}", "", "", ""},
+		{"zero download attempts", document + "download: {max_attempts: 0}", "", "", "download.max_attempts"},
+		{"zero download timeout", document + "download: {attempt_timeout: 0s}", "", "", "download.attempt_timeout"},
+		{"negative backoff", document + "download: {initial_backoff: -1s}", "", "", "download.initial_backoff"},
+		{"backoff cap below initial", document + "download: {max_backoff: 500ms}", "", "", "download.max_backoff"},
 		{"unknown key", document + "typo: bad\n", "", "", "invalid YAML"},
 		{"unknown level", "log: {level: loud}", "token", "", "log.level"},
 		{"extra document", document + "---\nsecret: accidental", "", "", "single YAML"},
@@ -38,6 +42,9 @@ func TestLoad(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if cfg.Download != (Download{MaxAttempts: 20, AttemptTimeout: 5 * time.Minute, InitialBackoff: time.Second, MaxBackoff: time.Minute}) {
+				t.Fatalf("unexpected download defaults: %+v", cfg.Download)
 			}
 			if cfg.Telegram.Token != tc.wantToken || cfg.Log.Level != slog.LevelWarn {
 				t.Fatal("incorrect token precedence or log level")

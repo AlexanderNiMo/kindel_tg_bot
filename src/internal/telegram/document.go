@@ -57,7 +57,7 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 		h.logger.WarnContext(ctx, "Telegram file exceeds size limit", "size_bytes", file.FileSize, "limit_bytes", book.MaxSize)
 		return tooLarge, nil
 	}
-	return h.deliverBook(ctx, to, filename, downloadFailed, func(dst io.Writer) (int64, error) {
+	return h.deliverBook(ctx, to, filename, "telegram", downloadFailed, func(ctx context.Context, dst io.Writer) (int64, error) {
 		return download(ctx, h.downloads, client.FileDownloadLink(file), dst)
 	})
 }
@@ -77,7 +77,7 @@ func (h *commands) kindleAddress(ctx context.Context, id int64) (string, string,
 	return to, "", nil
 }
 
-func (h *commands) deliverBook(ctx context.Context, to, filename, fetchFailure string, fetch func(io.Writer) (int64, error)) (string, error) {
+func (h *commands) deliverBook(ctx context.Context, to, filename, source, fetchFailure string, fetch func(context.Context, io.Writer) (int64, error)) (string, error) {
 	ext := strings.ToLower(path.Ext(filename))
 	dir, err := os.MkdirTemp("", "kindle-book-*")
 	if err != nil {
@@ -93,7 +93,7 @@ func (h *commands) deliverBook(ctx context.Context, to, filename, fetchFailure s
 	if err != nil {
 		return "Не удалось создать временный файл для книги.", fmt.Errorf("create temporary book: %w", err)
 	}
-	size, err := fetch(tmp)
+	size, err := book.Fetch(ctx, tmp, h.downloadPolicy, h.logger.With("source", source), fetch)
 	diagnostic.Close(tmp, "close downloaded book", &err)
 	if errors.Is(err, book.ErrTooLarge) {
 		h.logger.WarnContext(ctx, "Downloaded book exceeds size limit", "error", err)
@@ -153,7 +153,7 @@ func download(ctx context.Context, client *http.Client, url string, dst io.Write
 	}
 	defer diagnostic.Close(resp.Body, "close download response", &err)
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("file download returned HTTP %d", resp.StatusCode)
+		return 0, fmt.Errorf("file download returned %w", book.HTTPError(resp))
 	}
 	return book.CopyLimited(dst, resp.Body, resp.ContentLength)
 }
