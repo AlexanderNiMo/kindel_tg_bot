@@ -28,6 +28,9 @@ func TestConcurrentRegistrationPreservesJSONB(t *testing.T) {
 	if _, err := users.db.Exec("UPDATE users SET settings=jsonb_set(settings,'$.test','saved') WHERE telegram_id=42"); err != nil {
 		t.Fatal(err)
 	}
+	if err := users.SetKindleEmail(ctx, 42, "reader@kindle.com"); err != nil {
+		t.Fatal(err)
+	}
 	results := make(chan error, 2)
 	for range 2 {
 		go func() { results <- users.Register(ctx, 42) }()

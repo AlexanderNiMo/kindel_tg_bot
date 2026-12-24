@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"unicode"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -15,9 +16,9 @@ import (
 	"kindell_send_tg_bot/src/internal/storage"
 )
 
-const accessGranted = "Доступ активен."
+const accessGranted = "Доступ активен. Чтобы задать или изменить Kindle-адрес, отправьте /email reader@kindle.com."
 
-type registration struct {
+type commands struct {
 	users  *storage.Users
 	tokens *auth.Tokens
 	logger *slog.Logger
@@ -27,7 +28,7 @@ func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens
 	if strings.TrimSpace(cfg.Telegram.Token) == "" {
 		return nil, errors.New("telegram.token is required")
 	}
-	h := registration{users: users, tokens: tokens, logger: logger}
+	h := commands{users: users, tokens: tokens, logger: logger}
 	return bot.New(cfg.Telegram.Token,
 		bot.WithSkipGetMe(), // Checked by the Fx start hook.
 		bot.WithNotAsyncHandlers(),
@@ -37,21 +38,26 @@ func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens
 	)
 }
 
-func (h *registration) handle(ctx context.Context, client *bot.Bot, update *models.Update) {
+func (h *commands) handle(ctx context.Context, client *bot.Bot, update *models.Update) {
 	m := update.Message
 	if m == nil || m.From == nil || m.From.ID <= 0 {
 		return
 	}
-	args := strings.Fields(m.Text)
-	if len(args) == 0 || (args[0] != "/start" && args[0] != "/auth") {
+	command := strings.TrimSpace(m.Text)
+	argument := ""
+	if i := strings.IndexFunc(command, unicode.IsSpace); i >= 0 {
+		argument = strings.TrimSpace(command[i:])
+		command = command[:i]
+	}
+	if command != "/start" && command != "/auth" && command != "/email" {
 		return
 	}
 	text := "Откройте личный чат с ботом."
 	if m.Chat.Type == models.ChatTypePrivate {
 		var err error
-		text, err = h.respond(ctx, m.From.ID, args)
+		text, err = h.respond(ctx, m.From.ID, command, argument)
 		if err != nil {
-			h.logger.Error("User registration database request failed", "error", err)
+			h.logger.Error("User database request failed", "error", err)
 			text = "База данных недоступна. Попробуйте позже."
 		}
 	}
@@ -61,21 +67,24 @@ func (h *registration) handle(ctx context.Context, client *bot.Bot, update *mode
 	}
 }
 
-func (h *registration) respond(ctx context.Context, id int64, args []string) (string, error) {
+func (h *commands) respond(ctx context.Context, id int64, command, argument string) (string, error) {
 	exists, err := h.users.Registered(ctx, id)
 	if err != nil {
 		return "", err
 	}
 	if exists {
+		if command == "/email" {
+			return h.setEmail(ctx, id, argument)
+		}
 		return accessGranted, nil
 	}
-	if args[0] == "/start" {
+	if command != "/auth" {
 		return fmt.Sprintf("Ваш Telegram ID: %d. Передайте его администратору и отправьте полученный токен командой /auth <токен>.", id), nil
 	}
-	if len(args) != 2 {
+	if len(strings.Fields(argument)) != 1 {
 		return "Введите /auth <токен>.", nil
 	}
-	err = h.tokens.Verify(args[1], id)
+	err = h.tokens.Verify(argument, id)
 	switch {
 	case errors.Is(err, auth.ErrExpired):
 		return "Срок действия токена истёк. Запросите новый у администратора.", nil

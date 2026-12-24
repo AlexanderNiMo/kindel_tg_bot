@@ -17,3 +17,17 @@ func (s *Users) Register(ctx context.Context, id int64) error {
 	_, err := s.db.ExecContext(ctx, "INSERT INTO users (telegram_id) VALUES (?) ON CONFLICT(telegram_id) DO NOTHING", id)
 	return err
 }
+
+func (s *Users) SetKindleEmail(ctx context.Context, id int64, email string) error {
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE users SET settings = jsonb_set(settings, '$.kindle_email', ?)
+		WHERE telegram_id = ?`, email, id)
+	if err != nil {
+		return err
+	}
+	updated, err := result.RowsAffected()
+	if err == nil && updated == 0 {
+		return sql.ErrNoRows
+	}
+	return err
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -36,19 +37,25 @@ type message struct {
 
 func TestRegistrationAndRestart(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "bot.yaml")
-	cfg := fmt.Sprintf("database: {path: %q}\nauth: {signing_key: %q}\n", filepath.Join(t.TempDir(), "bot.db"), strings.Repeat("x", 32))
+	dbPath := filepath.Join(t.TempDir(), "bot.db")
+	cfg := fmt.Sprintf("database: {path: %q}\nauth: {signing_key: %q}\n", dbPath, strings.Repeat("x", 32))
 	if err := os.WriteFile(configPath, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AUTH_SIGNING_KEY", "")
 	t.Setenv("TELEGRAM_BOT_TOKEN", "")
-	var output bytes.Buffer
-	cmd := newCommand()
-	cmd.Writer = &output
-	if err := cmd.Run(t.Context(), []string{"bot", "admin", "issue-token", "-config", configPath, "--telegram-id", "42", "--ttl", "1h"}); err != nil {
-		t.Fatal(err)
+	issueToken := func(id string) string {
+		t.Helper()
+		var output bytes.Buffer
+		cmd := newCommand()
+		cmd.Writer = &output
+		if err := cmd.Run(t.Context(), []string{"bot", "admin", "issue-token", "-config", configPath, "--telegram-id", id, "--ttl", "1h"}); err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(output.String())
 	}
-	token := strings.TrimSpace(output.String())
+	token := issueToken("42")
+	secondToken := issueToken("44")
 	t.Setenv("TELEGRAM_BOT_TOKEN", "7:test")
 	updates := make(chan message)
 	replies := make(chan string, 1)
@@ -122,11 +129,38 @@ func TestRegistrationAndRestart(t *testing.T) {
 		check(t, message{42, "/auth " + token, "private"}, "Доступ активен.")
 		check(t, message{42, "/auth", "private"}, "Доступ активен.")
 	})
+	t.Run("set and change private Kindle addresses", func(t *testing.T) {
+		start(t)
+		check(t, message{43, "/email outsider@kindle.com", "private"}, "Ваш Telegram ID: 43")
+		check(t, message{44, "/auth " + secondToken, "private"}, "Доступ активен.")
+		check(t, message{44, "/email second@kindle.com", "private"}, "сохранён: second@kindle.com")
+		check(t, message{42, "/email First@Kindle.Com", "private"}, "сохранён: First@kindle.com")
+		check(t, message{42, "/email changed@kindle.com", "private"}, "сохранён: changed@kindle.com")
+		check(t, message{42, "/email wrong@example.com", "private"}, "доменом @kindle.com")
+		check(t, message{42, "/email group@kindle.com", "group"}, "личный чат")
+	})
 	t.Run("restart with existing database", func(t *testing.T) {
 		// Even invalidating every outstanding token leaves registered users authenticated.
 		t.Setenv("AUTH_SIGNING_KEY", strings.Repeat("y", 32))
 		start(t)
 		check(t, message{42, "/start", "private"}, "Доступ активен.")
 		check(t, message{43, "/start", "private"}, "Ваш Telegram ID: 43")
+
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := db.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		for id, want := range map[int]string{42: "changed@kindle.com", 44: "second@kindle.com"} {
+			var got string
+			err := db.QueryRowContext(t.Context(), "SELECT json_extract(settings, '$.kindle_email') FROM users WHERE telegram_id = ?", id).Scan(&got)
+			if err != nil || got != want {
+				t.Errorf("user %d after restart: email=%q, err=%v, want %q", id, got, err, want)
+			}
+		}
 	})
 }
