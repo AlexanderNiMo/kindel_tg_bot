@@ -31,3 +31,13 @@ func (s *Users) SetKindleEmail(ctx context.Context, id int64, email string) erro
 	}
 	return err
 }
+
+// KindleEmail returns an empty address for registered users awaiting setup,
+// and sql.ErrNoRows for users who have not registered.
+func (s *Users) KindleEmail(ctx context.Context, id int64) (string, error) {
+	var email string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT coalesce(json_extract(settings, '$.kindle_email'), '')
+		FROM users WHERE telegram_id = ?`, id).Scan(&email)
+	return email, err
+}

@@ -7,11 +7,23 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
 
+type SMTP struct {
+	Host     string        `yaml:"host"`
+	Port     int           `yaml:"port"`
+	TLS      string        `yaml:"tls"`
+	From     string        `yaml:"from"`
+	Username string        `yaml:"username"`
+	Password string        `yaml:"password"`
+	Timeout  time.Duration `yaml:"timeout"`
+}
+
 type Config struct {
+	SMTP SMTP `yaml:"smtp"`
 	Auth struct {
 		SigningKey string `yaml:"signing_key"`
 	} `yaml:"auth"`
@@ -47,6 +59,9 @@ func Load(path string) (Config, error) {
 	}
 	if key := os.Getenv("AUTH_SIGNING_KEY"); key != "" {
 		cfg.Auth.SigningKey = key
+	}
+	if password := os.Getenv("SMTP_PASSWORD"); password != "" {
+		cfg.SMTP.Password = password
 	}
 	return cfg, nil
 }

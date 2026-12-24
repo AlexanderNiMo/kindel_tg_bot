@@ -14,7 +14,7 @@ func (h *commands) setEmail(ctx context.Context, id int64, input string) (string
 	if err := h.users.SetKindleEmail(ctx, id, email); err != nil {
 		return "", err
 	}
-	return "Kindle-адрес сохранён: " + email, nil
+	return "Kindle-адрес сохранён: " + email + "\nДобавьте " + h.sender.From() + " в список разрешённых отправителей в настройках Kindle, затем пришлите EPUB.", nil
 }
 
 func parseKindleEmail(input string) (email, hint string) {

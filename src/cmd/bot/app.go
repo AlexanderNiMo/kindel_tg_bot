@@ -6,6 +6,7 @@ import (
 	"kindell_send_tg_bot/src/internal/auth"
 	"kindell_send_tg_bot/src/internal/config"
 	"kindell_send_tg_bot/src/internal/logging"
+	"kindell_send_tg_bot/src/internal/mailer"
 	"kindell_send_tg_bot/src/internal/storage"
 	"kindell_send_tg_bot/src/internal/telegram"
 )
@@ -16,6 +17,7 @@ func newApp(configPath string) *fx.App {
 		logging.Module,
 		auth.Module,
 		storage.Module,
+		mailer.Module,
 		telegram.Module,
 	)
 }

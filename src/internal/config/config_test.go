@@ -44,3 +44,21 @@ func TestLoad(t *testing.T) {
 		})
 	}
 }
+
+func TestSMTPPasswordOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("smtp: {host: mail.example.org, password: yaml-password}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SMTP_HOST", "ignored.example.org")
+	for _, tc := range []struct{ env, want string }{{"", "yaml-password"}, {"env-password", "env-password"}} {
+		t.Setenv("SMTP_PASSWORD", tc.env)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.SMTP.Password != tc.want || cfg.SMTP.Host != "mail.example.org" {
+			t.Fatal("incorrect SMTP configuration precedence")
+		}
+	}
+}

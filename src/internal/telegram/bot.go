@@ -13,22 +13,24 @@ import (
 
 	"kindell_send_tg_bot/src/internal/auth"
 	"kindell_send_tg_bot/src/internal/config"
+	"kindell_send_tg_bot/src/internal/mailer"
 	"kindell_send_tg_bot/src/internal/storage"
 )
 
 const accessGranted = "Доступ активен. Чтобы задать или изменить Kindle-адрес, отправьте /email reader@kindle.com."
 
 type commands struct {
+	sender *mailer.Sender
 	users  *storage.Users
 	tokens *auth.Tokens
 	logger *slog.Logger
 }
 
-func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens *auth.Tokens) (*bot.Bot, error) {
+func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens *auth.Tokens, sender *mailer.Sender) (*bot.Bot, error) {
 	if strings.TrimSpace(cfg.Telegram.Token) == "" {
 		return nil, errors.New("telegram.token is required")
 	}
-	h := commands{users: users, tokens: tokens, logger: logger}
+	h := commands{users: users, tokens: tokens, logger: logger, sender: sender}
 	return bot.New(cfg.Telegram.Token,
 		bot.WithSkipGetMe(), // Checked by the Fx start hook.
 		bot.WithNotAsyncHandlers(),
@@ -49,13 +51,17 @@ func (h *commands) handle(ctx context.Context, client *bot.Bot, update *models.U
 		argument = strings.TrimSpace(command[i:])
 		command = command[:i]
 	}
-	if command != "/start" && command != "/auth" && command != "/email" {
+	if m.Document == nil && command != "/start" && command != "/auth" && command != "/email" {
 		return
 	}
 	text := "Откройте личный чат с ботом."
 	if m.Chat.Type == models.ChatTypePrivate {
 		var err error
-		text, err = h.respond(ctx, m.From.ID, command, argument)
+		if m.Document != nil {
+			text, err = h.sendDocument(ctx, client, m.From.ID, m.Document)
+		} else {
+			text, err = h.respond(ctx, m.From.ID, command, argument)
+		}
 		if err != nil {
 			h.logger.Error("User database request failed", "error", err)
 			text = "База данных недоступна. Попробуйте позже."
@@ -79,7 +85,7 @@ func (h *commands) respond(ctx context.Context, id int64, command, argument stri
 		return accessGranted, nil
 	}
 	if command != "/auth" {
-		return fmt.Sprintf("Ваш Telegram ID: %d. Передайте его администратору и отправьте полученный токен командой /auth <токен>.", id), nil
+		return registrationHint(id), nil
 	}
 	if len(strings.Fields(argument)) != 1 {
 		return "Введите /auth <токен>.", nil
@@ -97,4 +103,8 @@ func (h *commands) respond(ctx context.Context, id int64, command, argument stri
 		return "", err
 	}
 	return accessGranted, nil
+}
+
+func registrationHint(id int64) string {
+	return fmt.Sprintf("Ваш Telegram ID: %d. Передайте его администратору и отправьте полученный токен командой /auth <токен>.", id)
 }

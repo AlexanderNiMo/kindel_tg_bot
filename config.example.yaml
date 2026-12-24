@@ -7,3 +7,11 @@ auth:
   signing_key: ""
 database:
   path: data/bot.db
+smtp:
+  host: smtp.example.org
+  port: 587
+  tls: starttls # starttls, implicit, or none (unauthenticated relay)
+  from: books@example.org
+  username: ""
+  password: "" # or set SMTP_PASSWORD
+  timeout: 2m

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
 	"github.com/golang-jwt/jwt/v5"
 	"go.uber.org/fx"
 	"go.uber.org/fx/fxtest"
@@ -25,13 +28,14 @@ import (
 	"kindell_send_tg_bot/src/internal/auth"
 	"kindell_send_tg_bot/src/internal/config"
 	"kindell_send_tg_bot/src/internal/logging"
+	"kindell_send_tg_bot/src/internal/mailer"
 	"kindell_send_tg_bot/src/internal/storage"
 	"kindell_send_tg_bot/src/internal/telegram"
 )
 
 type message struct {
 	user     int
-	text     string
+	payload  any
 	chatType string
 }
 
@@ -39,6 +43,9 @@ func TestRegistrationAndRestart(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "bot.yaml")
 	dbPath := filepath.Join(t.TempDir(), "bot.db")
 	cfg := fmt.Sprintf("database: {path: %q}\nauth: {signing_key: %q}\n", dbPath, strings.Repeat("x", 32))
+	box := openMailbox(t)
+	cfg += fmt.Sprintf("smtp: {host: 127.0.0.1, port: %d, tls: none, from: sender@example.org, timeout: 5s}\n", box.port)
+	t.Setenv("SMTP_PASSWORD", "")
 	if err := os.WriteFile(configPath, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -59,10 +66,30 @@ func TestRegistrationAndRestart(t *testing.T) {
 	t.Setenv("TELEGRAM_BOT_TOKEN", "7:test")
 	updates := make(chan message)
 	replies := make(chan string, 1)
-	var nextID atomic.Int64
+	var nextID, lookups, downloads atomic.Int64
+	book := testBook(t)
+	const filename = "Рассказы.EPUB"
+	doc := models.Document{FileID: "good", FileName: filename, FileSize: int64(len(book))}
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var result any
 		switch path.Base(r.URL.Path) {
+		case "getFile":
+			lookups.Add(1)
+			result = map[string]any{"file_id": r.FormValue("file_id"), "file_path": "books/" + r.FormValue("file_id")}
+		case "good", "damaged", "oversized":
+			downloads.Add(1)
+			switch path.Base(r.URL.Path) {
+			case "good":
+				_, _ = w.Write(book)
+			case "damaged":
+				_, _ = io.WriteString(w, "broken")
+			case "oversized":
+				w.(http.Flusher).Flush()
+				_, _ = io.CopyN(w, zeroReader{}, 20_000_001)
+			}
+			return
 		case "getMe":
 			result = map[string]any{"id": 7, "is_bot": true, "first_name": "Mock"}
 		case "getUpdates":
@@ -71,7 +98,14 @@ func TestRegistrationAndRestart(t *testing.T) {
 			case <-r.Context().Done():
 				return
 			case m := <-updates:
-				result = []any{map[string]any{"update_id": nextID.Add(1), "message": map[string]any{"from": map[string]any{"id": m.user}, "chat": map[string]any{"id": m.user, "type": m.chatType}, "text": m.text}}}
+				incoming := map[string]any{"from": map[string]any{"id": m.user}, "chat": map[string]any{"id": m.user, "type": m.chatType}}
+				switch payload := m.payload.(type) {
+				case string:
+					incoming["text"] = payload
+				case models.Document:
+					incoming["document"] = payload
+				}
+				result = []any{map[string]any{"update_id": nextID.Add(1), "message": incoming}}
 			}
 		case "sendMessage":
 			replies <- r.FormValue("chat_id") + " " + r.FormValue("text")
@@ -88,7 +122,7 @@ func TestRegistrationAndRestart(t *testing.T) {
 	start := func(t *testing.T) {
 		t.Helper()
 		var client *bot.Bot
-		app := fxtest.New(t, config.Module(configPath), logging.Module, storage.Module, auth.Module, telegram.Module, fx.Populate(&client))
+		app := fxtest.New(t, config.Module(configPath), logging.Module, storage.Module, auth.Module, mailer.Module, telegram.Module, fx.Populate(&client))
 		bot.WithServerURL(api.URL)(client)
 		app.RequireStart()
 		t.Cleanup(func() { app.RequireStop() })
@@ -128,6 +162,11 @@ func TestRegistrationAndRestart(t *testing.T) {
 		check(t, message{42, "/start", "private"}, "Ваш Telegram ID: 42")
 		check(t, message{42, "/auth " + token, "private"}, "Доступ активен.")
 		check(t, message{42, "/auth", "private"}, "Доступ активен.")
+		check(t, message{42, doc, "private"}, "/email")
+		check(t, message{43, doc, "private"}, "/auth")
+		if lookups.Load() != 0 || downloads.Load() != 0 {
+			t.Fatal("file requested before address setup")
+		}
 	})
 	t.Run("set and change private Kindle addresses", func(t *testing.T) {
 		start(t)
@@ -138,6 +177,46 @@ func TestRegistrationAndRestart(t *testing.T) {
 		check(t, message{42, "/email changed@kindle.com", "private"}, "сохранён: changed@kindle.com")
 		check(t, message{42, "/email wrong@example.com", "private"}, "доменом @kindle.com")
 		check(t, message{42, "/email group@kindle.com", "group"}, "личный чат")
+	})
+	t.Run("EPUB delivery", func(t *testing.T) {
+		start(t)
+		skip := doc
+		skip.FileSize = 20_000_001
+		check(t, message{42, skip, "private"}, "20 МБ")
+		skip.FileName = "book.fb2"
+		check(t, message{42, skip, "private"}, "только формат EPUB")
+		check(t, message{42, doc, "group"}, "личный чат")
+		if lookups.Load() != 0 {
+			t.Fatal("unexpected getFile")
+		}
+		check(t, message{42, doc, "private"}, "Письмо отправлено на changed@kindle.com")
+		box.checkBook(t, "changed@kindle.com", filename, book)
+		check(t, message{44, doc, "private"}, "Письмо отправлено на second@kindle.com")
+		box.checkBook(t, "second@kindle.com", filename, book)
+		bad := doc
+		bad.FileID = "missing"
+		check(t, message{42, bad, "private"}, "Не удалось скачать книгу")
+		bad.FileID = "damaged"
+		check(t, message{42, bad, "private"}, "Не удалось проверить EPUB")
+		bad.FileID = "oversized"
+		for _, size := range []int64{0, 10} {
+			bad.FileSize = size
+			check(t, message{42, bad, "private"}, "20 МБ")
+		}
+		if box.connections.Load() != 2 {
+			t.Fatal("invalid book reached SMTP")
+		}
+		box.mode.Store("reject")
+		check(t, message{42, doc, "private"}, "Не удалось отправить")
+		box.mode.Store("drop")
+		check(t, message{42, doc, "private"}, "не подтвердил")
+		if box.connections.Load() != 4 {
+			t.Fatal("unexpected SMTP retries")
+		}
+		remaining, err := filepath.Glob(filepath.Join(tmp, "kindle-*.epub"))
+		if err != nil || len(remaining) != 0 {
+			t.Fatalf("temporary files %v, err=%v", remaining, err)
+		}
 	})
 	t.Run("restart with existing database", func(t *testing.T) {
 		// Even invalidating every outstanding token leaves registered users authenticated.
@@ -163,4 +242,31 @@ func TestRegistrationAndRestart(t *testing.T) {
 			}
 		}
 	})
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+func testBook(t *testing.T) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	z := zip.NewWriter(&data)
+	for _, entry := range []struct{ name, content string }{
+		{"mimetype", "application/epub+zip"},
+		{"META-INF/container.xml", `<container><rootfiles><rootfile full-path="Book.opf"/></rootfiles></container>`},
+		{"Book.opf", `<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest/><spine/></package>`},
+	} {
+		w, err := z.CreateHeader(&zip.FileHeader{Name: entry.name, Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, entry.content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return data.Bytes()
 }
