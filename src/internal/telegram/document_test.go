@@ -24,7 +24,7 @@ func TestDownloadSizeBoundary(t *testing.T) {
 				left -= int64(written)
 			}
 		}))
-		size, err := download(t.Context(), server.URL, io.Discard)
+		size, err := download(t.Context(), server.Client(), server.URL, io.Discard)
 		server.Close()
 		if n == book.MaxSize && (err != nil || size != n) {
 			t.Fatalf("at limit: size=%d err=%v", size, err)

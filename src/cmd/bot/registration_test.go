@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,6 +48,7 @@ func TestRegistrationAndRestart(t *testing.T) {
 	box := openMailbox(t)
 	cfg += fmt.Sprintf("smtp: {host: 127.0.0.1, port: %d, tls: none, from: sender@example.org, timeout: 5s}\n", box.port)
 	t.Setenv("SMTP_PASSWORD", "")
+	t.Setenv("TELEGRAM_PROXY_PASSWORD", "")
 	if err := os.WriteFile(configPath, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -126,11 +128,11 @@ func TestRegistrationAndRestart(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-	start := func(t *testing.T) {
+	start := func(t *testing.T, cfgPath, endpoint string) {
 		t.Helper()
 		var client *bot.Bot
-		app := fxtest.New(t, config.Module(configPath), logging.Module, storage.Module, auth.Module, mailer.Module, conversion.Module, telegram.Module, fx.Populate(&client))
-		bot.WithServerURL(api.URL)(client)
+		app := fxtest.New(t, config.Module(cfgPath), logging.Module, storage.Module, auth.Module, mailer.Module, conversion.Module, telegram.Module, fx.Populate(&client))
+		bot.WithServerURL(endpoint)(client)
 		app.RequireStart()
 		t.Cleanup(func() { app.RequireStop() })
 	}
@@ -153,7 +155,7 @@ func TestRegistrationAndRestart(t *testing.T) {
 		}
 	}
 	t.Run("first registration", func(t *testing.T) {
-		start(t)
+		start(t, configPath, api.URL)
 		check(t, message{42, "/start", "private"}, "Ваш Telegram ID: 42")
 		check(t, message{43, "/auth " + token, "private"}, "другого Telegram ID")
 		check(t, message{43, "/start", "private"}, "Ваш Telegram ID: 43")
@@ -176,7 +178,7 @@ func TestRegistrationAndRestart(t *testing.T) {
 		}
 	})
 	t.Run("set and change private Kindle addresses", func(t *testing.T) {
-		start(t)
+		start(t, configPath, api.URL)
 		check(t, message{43, "/email outsider@kindle.com", "private"}, "Ваш Telegram ID: 43")
 		check(t, message{44, "/auth " + secondToken, "private"}, "Доступ активен.")
 		check(t, message{44, "/email second@kindle.com", "private"}, "сохранён: second@kindle.com")
@@ -186,7 +188,7 @@ func TestRegistrationAndRestart(t *testing.T) {
 		check(t, message{42, "/email group@kindle.com", "group"}, "личный чат")
 	})
 	t.Run("EPUB delivery", func(t *testing.T) {
-		start(t)
+		start(t, configPath, api.URL)
 		skip := doc
 		skip.FileSize = 20_000_001
 		check(t, message{42, skip, "private"}, "20 МБ")
@@ -226,13 +228,30 @@ func TestRegistrationAndRestart(t *testing.T) {
 		}
 	})
 	t.Run("FB2 delivery", func(t *testing.T) {
-		start(t)
+		// The API address has no listening server. Every Telegram request, including
+		// the file download, must arrive at this authenticated proxy for delivery to succeed.
+		const host = "127.0.0.1:0"
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !r.URL.IsAbs() || r.URL.Host != host || r.Header.Get("Proxy-Authorization") != "Basic "+base64.StdEncoding.EncodeToString([]byte("reader:test-password")) {
+				t.Error("unexpected proxy destination or credentials")
+				w.WriteHeader(http.StatusProxyAuthRequired)
+				return
+			}
+			api.Config.Handler.ServeHTTP(w, r)
+		}))
+		t.Cleanup(proxy.Close)
+		cfgPath := filepath.Join(t.TempDir(), "proxy.yaml")
+		if err := os.WriteFile(cfgPath, []byte(cfg+fmt.Sprintf("telegram: {proxy: {url: %q, username: reader}}\n", proxy.URL)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TELEGRAM_PROXY_PASSWORD", "test-password")
+		start(t, cfgPath, "http://"+host)
 		checkFB2Delivery(t, box, tmp, func(t *testing.T, doc models.Document, want string) { check(t, message{42, doc, "private"}, want) })
 	})
 	t.Run("restart with existing database", func(t *testing.T) {
 		// Even invalidating every outstanding token leaves registered users authenticated.
 		t.Setenv("AUTH_SIGNING_KEY", strings.Repeat("y", 32))
-		start(t)
+		start(t, configPath, api.URL)
 		check(t, message{42, "/start", "private"}, "Доступ активен.")
 		check(t, message{43, "/start", "private"}, "Ваш Telegram ID: 43")
 

@@ -20,7 +20,7 @@ func registerLifecycle(lifecycle fx.Lifecycle, client *bot.Bot, logger *slog.Log
 	lifecycle.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
 			if _, err := client.GetMe(ctx); err != nil {
-				return errors.New("telegram getMe failed: check telegram.token and network connectivity")
+				return errors.New("telegram getMe failed: check telegram.token, telegram.proxy and network connectivity")
 			}
 			pollCtx, stop := context.WithCancel(context.Background())
 			cancel = stop

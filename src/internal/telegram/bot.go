@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/go-telegram/bot"
@@ -21,6 +23,7 @@ import (
 const accessGranted = "Доступ активен. Чтобы задать или изменить Kindle-адрес, отправьте /email reader@kindle.com."
 
 type commands struct {
+	downloads *http.Client
 	converter *conversion.Client
 	sender    *mailer.Sender
 	users     *storage.Users
@@ -32,8 +35,18 @@ func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens
 	if strings.TrimSpace(cfg.Telegram.Token) == "" {
 		return nil, errors.New("telegram.token is required")
 	}
-	h := commands{users: users, tokens: tokens, logger: logger, sender: sender, converter: converter}
+	transport, err := telegramTransport(cfg.Telegram.Proxy)
+	if err != nil {
+		return nil, err
+	}
+	downloads := &http.Client{
+		Transport:     transport,
+		Timeout:       2 * time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	h := commands{downloads: downloads, users: users, tokens: tokens, logger: logger, sender: sender, converter: converter}
 	return bot.New(cfg.Telegram.Token,
+		bot.WithHTTPClient(time.Minute, &http.Client{Transport: transport, Timeout: time.Minute}),
 		bot.WithSkipGetMe(), // Checked by the Fx start hook.
 		bot.WithNotAsyncHandlers(),
 		bot.WithAllowedUpdates(bot.AllowedUpdates{"message"}),

@@ -91,3 +91,21 @@ func TestConversionSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestTelegramProxyPasswordOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("telegram: {proxy: {url: 'http://proxy.test:8080', username: reader, password: yaml-password}}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TELEGRAM_PROXY_URL", "http://ignored.test")
+	for _, tc := range []struct{ env, want string }{{"", "yaml-password"}, {"secret-password", "secret-password"}} {
+		t.Setenv("TELEGRAM_PROXY_PASSWORD", tc.env)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Telegram.Proxy != (TelegramProxy{URL: "http://proxy.test:8080", Username: "reader", Password: tc.want}) {
+			t.Fatal("incorrect Telegram proxy configuration precedence")
+		}
+	}
+}

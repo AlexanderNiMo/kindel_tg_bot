@@ -10,7 +10,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/go-telegram/bot"
@@ -72,7 +71,7 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 	if err != nil {
 		return "Не удалось создать временный файл для книги.", nil
 	}
-	size, err := download(ctx, client.FileDownloadLink(file), tmp)
+	size, err := download(ctx, h.downloads, client.FileDownloadLink(file), tmp)
 	closeErr := tmp.Close()
 	if errors.Is(err, errTooLarge) {
 		return tooLarge, nil
@@ -115,17 +114,12 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 	}
 }
 
-var downloadClient = &http.Client{
-	Timeout:       2 * time.Minute,
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
-
-func download(ctx context.Context, url string, dst io.Writer) (int64, error) {
+func download(ctx context.Context, client *http.Client, url string, dst io.Writer) (int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return 0, err
 	}
-	resp, err := downloadClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err
 	}

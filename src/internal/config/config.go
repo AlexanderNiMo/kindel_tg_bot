@@ -27,6 +27,12 @@ type Conversion struct {
 	AttemptTimeout time.Duration `yaml:"attempt_timeout"`
 }
 
+type TelegramProxy struct {
+	URL      string `yaml:"url"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+}
+
 type Config struct {
 	Conversion Conversion `yaml:"conversion"`
 	SMTP       SMTP       `yaml:"smtp"`
@@ -37,7 +43,8 @@ type Config struct {
 		Path string `yaml:"path"`
 	} `yaml:"database"`
 	Telegram struct {
-		Token string `yaml:"token"`
+		Token string        `yaml:"token"`
+		Proxy TelegramProxy `yaml:"proxy"`
 	} `yaml:"telegram"`
 	Log struct {
 		Level slog.Level `yaml:"level"`
@@ -62,6 +69,9 @@ func Load(path string) (Config, error) {
 	}
 	if token := os.Getenv("TELEGRAM_BOT_TOKEN"); token != "" {
 		cfg.Telegram.Token = token
+	}
+	if password := os.Getenv("TELEGRAM_PROXY_PASSWORD"); password != "" {
+		cfg.Telegram.Proxy.Password = password
 	}
 	if key := os.Getenv("AUTH_SIGNING_KEY"); key != "" {
 		cfg.Auth.SigningKey = key

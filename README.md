@@ -16,7 +16,7 @@ docker volume create kindle-data
 docker run -d --name kindle-bot \
   --mount "type=bind,src=$PWD/config.yaml,dst=/app/config.yaml,readonly" \
   --mount type=volume,src=kindle-data,dst=/app/data \
-  -e TELEGRAM_BOT_TOKEN -e AUTH_SIGNING_KEY -e SMTP_PASSWORD \
+  -e TELEGRAM_BOT_TOKEN -e AUTH_SIGNING_KEY -e SMTP_PASSWORD -e TELEGRAM_PROXY_PASSWORD \
   kindle-telegram-bot run
 ```
 
@@ -32,6 +32,19 @@ docker run --rm \
 ```
 
 Пользователь отправляет боту в личном чате `/auth <токен>`, задаёт адрес командой `/email reader@kindle.com` и добавляет SMTP-адрес отправителя в список разрешённых отправителей Kindle. После этого можно присылать FB2 и EPUB размером до 20 000 000 байт включительно.
+
+### Прокси для Telegram
+
+Чтобы направить запросы Bot API и скачивание книг из Telegram через прокси, добавьте его в существующий раздел `telegram` файла `config.yaml`:
+
+```yaml
+telegram:
+  proxy:
+    url: "socks5://proxy.example.org:1080"
+    username: "reader"
+```
+
+Поддерживаются схемы `http`, `https`, `socks5` и `socks5h`. Для прокси с авторизацией задайте пароль в `telegram.proxy.password` или передайте секрет `TELEGRAM_PROXY_PASSWORD`. Для прокси без авторизации достаточно URL. Если раздел `proxy` отсутствует или URL пуст и учётные данные не заданы, бот подключается к Telegram напрямую. SMTP всегда использует отдельное соединение с почтовым сервером.
 
 ## Проверка поставки
 

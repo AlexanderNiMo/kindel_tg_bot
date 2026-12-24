@@ -1,5 +1,9 @@
 telegram:
   token: ""
+  proxy:
+    url: "" # e.g. socks5://proxy.example.org:1080
+    username: ""
+    password: "" # or set TELEGRAM_PROXY_PASSWORD
 log:
   level: info
 auth:
