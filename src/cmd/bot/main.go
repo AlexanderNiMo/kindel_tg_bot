@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/urfave/cli/v3"
+	"go.uber.org/fx"
 
 	"kindell_send_tg_bot/src/internal/admincli"
 )
@@ -38,7 +39,7 @@ func newCommand() *cli.Command {
 					if cmd.Args().Present() {
 						return errors.New("unexpected run arguments")
 					}
-					newApp(cmd.String("config")).Run()
+					fx.New(appOptions(cmd.String("config"))).Run()
 					return nil
 				},
 			},

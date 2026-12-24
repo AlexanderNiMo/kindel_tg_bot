@@ -20,5 +20,5 @@ func issueToken(configPath string, id int64, ttl time.Duration, out io.Writer) e
 		_, err = fmt.Fprintln(out, token)
 		return err
 	}))
-	return fx.New(fx.NopLogger, config.Module(configPath), auth.Module, command).Err()
+	return fx.New(fx.NopLogger, config.Module(config.Load(configPath)), auth.Module, command).Err()
 }

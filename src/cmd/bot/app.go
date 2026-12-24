@@ -12,10 +12,11 @@ import (
 	"kindell_send_tg_bot/src/internal/telegram"
 )
 
-func newApp(configPath string) *fx.App {
-	return fx.New(
-		config.Module(configPath),
-		logging.Module,
+func appOptions(configPath string) fx.Option {
+	cfg, err := config.Load(configPath)
+	return fx.Options(
+		config.Module(cfg, err),
+		logging.Module(cfg.Log.Level),
 		auth.Module,
 		storage.Module,
 		mailer.Module,

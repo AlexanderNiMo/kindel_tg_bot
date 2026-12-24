@@ -2,8 +2,8 @@ package config
 
 import "go.uber.org/fx"
 
-func Module(path string) fx.Option {
+func Module(cfg Config, err error) fx.Option {
 	return fx.Module("config", fx.Provide(func() (Config, error) {
-		return Load(path)
+		return cfg, err
 	}))
 }

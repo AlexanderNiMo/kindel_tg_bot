@@ -5,12 +5,17 @@ import (
 	"os"
 
 	"go.uber.org/fx"
-
-	"kindell_send_tg_bot/src/internal/config"
+	"go.uber.org/fx/fxevent"
 )
 
-var Module = fx.Module("logging", fx.Provide(newLogger))
-
-func newLogger(cfg config.Config) *slog.Logger {
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.Log.Level}))
+func Module(level slog.Level) fx.Option {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+	return fx.Options(
+		fx.Module("logging", fx.Supply(logger)),
+		fx.WithLogger(func() fxevent.Logger {
+			events := &fxevent.SlogLogger{Logger: logger.With("component", "fx")}
+			events.UseLogLevel(slog.LevelDebug)
+			return events
+		}),
+	)
 }

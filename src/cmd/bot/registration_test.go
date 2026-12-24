@@ -25,14 +25,6 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"go.uber.org/fx"
 	"go.uber.org/fx/fxtest"
-
-	"kindell_send_tg_bot/src/internal/auth"
-	"kindell_send_tg_bot/src/internal/config"
-	"kindell_send_tg_bot/src/internal/conversion"
-	"kindell_send_tg_bot/src/internal/logging"
-	"kindell_send_tg_bot/src/internal/mailer"
-	"kindell_send_tg_bot/src/internal/storage"
-	"kindell_send_tg_bot/src/internal/telegram"
 )
 
 type message struct {
@@ -131,7 +123,7 @@ func TestRegistrationAndRestart(t *testing.T) {
 	start := func(t *testing.T, cfgPath, endpoint string) {
 		t.Helper()
 		var client *bot.Bot
-		app := fxtest.New(t, config.Module(cfgPath), logging.Module, storage.Module, auth.Module, mailer.Module, conversion.Module, telegram.Module, fx.Populate(&client))
+		app := fxtest.New(t, appOptions(cfgPath), fx.Populate(&client))
 		bot.WithServerURL(endpoint)(client)
 		app.RequireStart()
 		t.Cleanup(func() { app.RequireStop() })
