@@ -16,13 +16,17 @@ import (
 	"kindell_send_tg_bot/src/internal/auth"
 	"kindell_send_tg_bot/src/internal/config"
 	"kindell_send_tg_bot/src/internal/conversion"
+	"kindell_send_tg_bot/src/internal/httpproxy"
 	"kindell_send_tg_bot/src/internal/mailer"
+	"kindell_send_tg_bot/src/internal/opds"
 	"kindell_send_tg_bot/src/internal/storage"
 )
 
 const accessGranted = "Доступ активен. Чтобы задать или изменить Kindle-адрес, отправьте /email reader@kindle.com."
 
 type commands struct {
+	catalogs  *opds.Client
+	picks     selections
 	downloads *http.Client
 	converter *conversion.Client
 	sender    *mailer.Sender
@@ -31,13 +35,13 @@ type commands struct {
 	logger    *slog.Logger
 }
 
-func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens *auth.Tokens, sender *mailer.Sender, converter *conversion.Client) (*bot.Bot, error) {
+func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens *auth.Tokens, sender *mailer.Sender, converter *conversion.Client, catalogs *opds.Client) (*bot.Bot, error) {
 	if strings.TrimSpace(cfg.Telegram.Token) == "" {
 		return nil, errors.New("telegram.token is required")
 	}
-	transport, err := telegramTransport(cfg.Telegram.Proxy)
+	transport, err := httpproxy.NewTransport(cfg.Telegram.Proxy)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("telegram: %w", err)
 	}
 	downloads := &http.Client{
 		Transport:     transport,
@@ -45,18 +49,22 @@ func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	logger = logger.With("component", "telegram")
-	h := commands{downloads: downloads, users: users, tokens: tokens, logger: logger, sender: sender, converter: converter}
+	h := commands{catalogs: catalogs, picks: selections{users: make(map[int64]searchResults)}, downloads: downloads, users: users, tokens: tokens, logger: logger, sender: sender, converter: converter}
 	return bot.New(cfg.Telegram.Token,
 		bot.WithHTTPClient(time.Minute, &http.Client{Transport: transport, Timeout: time.Minute}),
 		bot.WithSkipGetMe(), // Checked by the Fx start hook.
 		bot.WithNotAsyncHandlers(),
-		bot.WithAllowedUpdates(bot.AllowedUpdates{"message"}),
+		bot.WithAllowedUpdates(bot.AllowedUpdates{"message", "callback_query"}),
 		bot.WithDefaultHandler(h.handle),
 		bot.WithErrorsHandler(func(err error) { logger.Error("Telegram polling failed", "error", telegramError("polling", err)) }),
 	)
 }
 
 func (h *commands) handle(ctx context.Context, client *bot.Bot, update *models.Update) {
+	if q := update.CallbackQuery; q != nil {
+		h.handleSelection(ctx, client, q)
+		return
+	}
 	m := update.Message
 	if m == nil || m.From == nil || m.From.ID <= 0 {
 		return
@@ -67,14 +75,17 @@ func (h *commands) handle(ctx context.Context, client *bot.Bot, update *models.U
 		argument = strings.TrimSpace(command[i:])
 		command = command[:i]
 	}
-	if m.Document == nil && command != "/start" && command != "/auth" && command != "/email" {
+	if m.Document == nil && command != "/start" && command != "/auth" && command != "/email" && command != "/libraries" && command != "/search" {
 		return
 	}
+	var keyboard *models.InlineKeyboardMarkup
 	text := "Откройте личный чат с ботом."
 	if m.Chat.Type == models.ChatTypePrivate {
 		var err error
 		if m.Document != nil {
 			text, err = h.sendDocument(ctx, client, m.From.ID, m.Document)
+		} else if command == "/libraries" || command == "/search" {
+			text, keyboard, err = h.libraryCommand(ctx, m.From.ID, command, argument)
 		} else {
 			text, err = h.respond(ctx, m.From.ID, command, argument)
 		}
@@ -85,7 +96,11 @@ func (h *commands) handle(ctx context.Context, client *bot.Bot, update *models.U
 			}
 		}
 	}
-	_, err := client.SendMessage(ctx, &bot.SendMessageParams{ChatID: m.Chat.ID, Text: text})
+	params := &bot.SendMessageParams{ChatID: m.Chat.ID, Text: text}
+	if keyboard != nil {
+		params.ReplyMarkup = keyboard
+	}
+	_, err := client.SendMessage(ctx, params)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "Telegram reply failed", "update_id", update.ID, "error", telegramError("sendMessage", err))
 	}
@@ -100,7 +115,7 @@ func (h *commands) respond(ctx context.Context, id int64, command, argument stri
 		if command == "/email" {
 			return h.setEmail(ctx, id, argument)
 		}
-		return accessGranted, nil
+		return h.help(), nil
 	}
 	if command != "/auth" {
 		return registrationHint(id), nil
@@ -124,7 +139,7 @@ func (h *commands) respond(ctx context.Context, id int64, command, argument stri
 	if err := h.users.Register(ctx, id); err != nil {
 		return "", fmt.Errorf("register user: %w", err)
 	}
-	return accessGranted, nil
+	return h.help(), nil
 }
 
 func registrationHint(id int64) string {

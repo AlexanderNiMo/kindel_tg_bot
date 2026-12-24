@@ -104,8 +104,34 @@ func TestTelegramProxyPasswordOverride(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.Telegram.Proxy != (TelegramProxy{URL: "http://proxy.test:8080", Username: "reader", Password: tc.want}) {
+		if cfg.Telegram.Proxy != (Proxy{URL: "http://proxy.test:8080", Username: "reader", Password: tc.want}) {
 			t.Fatal("incorrect Telegram proxy configuration precedence")
 		}
+	}
+}
+
+func TestCatalogProxyPasswordOverrides(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := `opds:
+  catalogs:
+    - name: First
+      proxy: {url: "http://proxy.test", username: user, password: first, password_env: FIRST_LIBRARY_PASSWORD}
+    - name: Second
+      proxy: {url: "socks5://proxy.test", username: user, password: second, password_env: SECOND_LIBRARY_PASSWORD}
+    - name: Direct
+`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FIRST_LIBRARY_PASSWORD", "override")
+	t.Setenv("SECOND_LIBRARY_PASSWORD", "")
+	t.Setenv("TELEGRAM_PROXY_PASSWORD", "telegram")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogs := cfg.OPDS.Catalogs
+	if catalogs[0].Proxy.Password != "override" || catalogs[1].Proxy.Password != "second" || catalogs[2].Proxy != (CatalogProxy{}) || cfg.Telegram.Proxy.Password != "telegram" {
+		t.Fatal("incorrect proxy password precedence or isolation")
 	}
 }

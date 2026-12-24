@@ -28,6 +28,8 @@ import (
 	"go.uber.org/fx/fxtest"
 )
 
+type bookSelection string
+
 type message struct {
 	user     int
 	payload  any
@@ -62,6 +64,7 @@ func TestRegistrationAndRestart(t *testing.T) {
 	t.Setenv("TELEGRAM_BOT_TOKEN", "7:test")
 	updates := make(chan message)
 	replies := make(chan string, 1)
+	buttons := make(chan models.InlineKeyboardMarkup, 1)
 	var nextID, lookups, downloads atomic.Int64
 	book := testBook(t)
 	fb2, err := os.ReadFile("../../../testdata/converters/chapters-and-note.fb2")
@@ -107,9 +110,25 @@ func TestRegistrationAndRestart(t *testing.T) {
 				case models.Document:
 					incoming["document"] = payload
 				}
-				result = []any{map[string]any{"update_id": nextID.Add(1), "message": incoming}}
+				if key, ok := m.payload.(bookSelection); ok {
+					result = []any{map[string]any{"update_id": nextID.Add(1), "callback_query": map[string]any{"id": strconv.Itoa(m.user), "from": map[string]any{"id": m.user}, "data": string(key), "message": map[string]any{"date": 1, "chat": map[string]any{"id": m.user, "type": m.chatType}}}}}
+				} else {
+					result = []any{map[string]any{"update_id": nextID.Add(1), "message": incoming}}
+				}
 			}
+		case "answerCallbackQuery":
+			if text := r.FormValue("text"); strings.Contains(text, "устарела") {
+				replies <- r.FormValue("callback_query_id") + " " + text
+			}
+			result = true
 		case "sendMessage":
+			if raw := r.FormValue("reply_markup"); raw != "" {
+				var kb models.InlineKeyboardMarkup
+				if err := json.Unmarshal([]byte(raw), &kb); err != nil {
+					t.Error(err)
+				}
+				buttons <- kb
+			}
 			replies <- r.FormValue("chat_id") + " " + r.FormValue("text")
 			result = map[string]int{"message_id": 1}
 		default:
@@ -246,6 +265,58 @@ func TestRegistrationAndRestart(t *testing.T) {
 		t.Setenv("TELEGRAM_PROXY_PASSWORD", "test-password")
 		start(t, cfgPath, "http://"+host)
 		checkFB2Delivery(t, box, tmp, func(t *testing.T, doc models.Document, want string) { check(t, message{42, doc, "private"}, want) })
+	})
+	t.Run("OPDS search and Kindle delivery", func(t *testing.T) {
+		box.mode.Store("accept")
+		var requests atomic.Int32
+		lib := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			switch r.URL.Path {
+			case "/opds":
+				_, _ = io.WriteString(w, `<feed><link rel="search" href="open.xml" type="application/opensearchdescription+xml"/></feed>`)
+			case "/open.xml":
+				_, _ = io.WriteString(w, `<OpenSearchDescription><Url type="application/atom+xml" template="search?q={searchTerms}"/></OpenSearchDescription>`)
+			case "/search":
+				if r.URL.Query().Get("q") != "Лев & мир" {
+					t.Error("wrong OPDS search terms")
+				}
+				_, _ = io.WriteString(w, `<feed><entry><title>Рассказы</title><author><name>Автор</name></author><link rel="http://opds-spec.org/acquisition" href="book" type="application/epub+zip"/></entry></feed>`)
+			case "/book":
+				_, _ = w.Write(book)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer lib.Close()
+		cfgPath := filepath.Join(t.TempDir(), "opds.yaml")
+		if err := os.WriteFile(cfgPath, []byte(cfg+fmt.Sprintf("opds:\n  catalogs:\n    - name: Полка\n      url: %s/opds\n", lib.URL)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start(t, cfgPath, api.URL)
+		check(t, message{43, "/search книга", "private"}, "Ваш Telegram ID")
+		check(t, message{42, "/search книга", "group"}, "личный чат")
+		check(t, message{42, "/libraries", "private"}, "Полка")
+		if requests.Load() != 0 {
+			t.Fatal("unexpected OPDS request before authorized search")
+		}
+		check(t, message{42, "/search Лев & мир", "private"}, "Рассказы — Автор (Полка, EPUB)")
+		var kb models.InlineKeyboardMarkup
+		select {
+		case kb = <-buttons:
+		case <-time.After(time.Second):
+			t.Fatal("missing OPDS selection keyboard")
+		}
+		if len(kb.InlineKeyboard) != 1 || len(kb.InlineKeyboard[0]) != 1 {
+			t.Fatal("unexpected OPDS keyboard")
+		}
+		key := bookSelection(kb.InlineKeyboard[0][0].CallbackData)
+		check(t, message{44, key, "private"}, "устарела")
+		check(t, message{42, key, "private"}, "Письмо отправлено на changed@kindle.com")
+		box.checkBook(t, "changed@kindle.com", "Рассказы.epub", book)
+		check(t, message{42, key, "private"}, "устарела")
+		if requests.Load() != 4 {
+			t.Fatalf("unexpected OPDS request count: %d", requests.Load())
+		}
 	})
 	t.Run("restart with existing database", func(t *testing.T) {
 		// Even invalidating every outstanding token leaves registered users authenticated.

@@ -22,3 +22,13 @@ smtp:
 conversion:
   max_attempts: 2
   attempt_timeout: 1m
+opds:
+  catalogs: [] # Replace [] with a list, for example:
+  # catalogs:
+  #   - name: Домашняя библиотека
+  #     url: https://library.example.org/opds/
+  #     allowed_origins: [https://books.example.org] # optional separate download host
+  #     proxy:
+  #       url: socks5://proxy.example.org:1080
+  #       username: reader
+  #       password_env: HOME_LIBRARY_PROXY_PASSWORD

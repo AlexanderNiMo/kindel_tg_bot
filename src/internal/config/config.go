@@ -30,13 +30,28 @@ type Conversion struct {
 	AttemptTimeout time.Duration `yaml:"attempt_timeout"`
 }
 
-type TelegramProxy struct {
+type Proxy struct {
 	URL      string `yaml:"url"`
 	Username string `yaml:"username"`
 	Password string `yaml:"password"`
 }
 
+type CatalogProxy struct {
+	Proxy       `yaml:",inline"`
+	PasswordEnv string `yaml:"password_env"`
+}
+
+type Catalog struct {
+	Proxy          CatalogProxy `yaml:"proxy"`
+	Name           string       `yaml:"name"`
+	URL            string       `yaml:"url"`
+	AllowedOrigins []string     `yaml:"allowed_origins"`
+}
+
 type Config struct {
+	OPDS struct {
+		Catalogs []Catalog `yaml:"catalogs"`
+	} `yaml:"opds"`
 	Conversion Conversion `yaml:"conversion"`
 	SMTP       SMTP       `yaml:"smtp"`
 	Auth       struct {
@@ -46,8 +61,8 @@ type Config struct {
 		Path string `yaml:"path"`
 	} `yaml:"database"`
 	Telegram struct {
-		Token string        `yaml:"token"`
-		Proxy TelegramProxy `yaml:"proxy"`
+		Token string `yaml:"token"`
+		Proxy Proxy  `yaml:"proxy"`
 	} `yaml:"telegram"`
 	Log struct {
 		Level slog.Level `yaml:"level"`
@@ -84,6 +99,12 @@ func Load(path string) (Config, error) {
 	}
 	if password := os.Getenv("TELEGRAM_PROXY_PASSWORD"); password != "" {
 		cfg.Telegram.Proxy.Password = password
+	}
+	for i := range cfg.OPDS.Catalogs {
+		proxy := &cfg.OPDS.Catalogs[i].Proxy
+		if password := os.Getenv(proxy.PasswordEnv); password != "" {
+			proxy.Password = password
+		}
 	}
 	if key := os.Getenv("AUTH_SIGNING_KEY"); key != "" {
 		cfg.Auth.SigningKey = key

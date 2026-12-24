@@ -26,19 +26,10 @@ import (
 const tooLarge = "Книга превышает лимит 20 МБ (20 000 000 байт)."
 const downloadFailed = "Не удалось скачать книгу из Telegram. Пришлите файл ещё раз."
 
-var errTooLarge = errors.New("book exceeds size limit")
-
 func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, doc *models.Document) (string, error) {
-	saved, err := h.users.KindleEmail(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return registrationHint(id), nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read Kindle address: %w", err)
-	}
-	to, hint := parseKindleEmail(saved)
-	if hint != "" {
-		return "Сначала задайте Kindle-адрес командой /email reader@kindle.com.", nil
+	to, hint, err := h.kindleAddress(ctx, id)
+	if err != nil || hint != "" {
+		return hint, err
 	}
 	filename := path.Base(strings.ReplaceAll(doc.FileName, "\\", "/"))
 	ext := strings.ToLower(path.Ext(filename))
@@ -66,6 +57,28 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 		h.logger.WarnContext(ctx, "Telegram file exceeds size limit", "size_bytes", file.FileSize, "limit_bytes", book.MaxSize)
 		return tooLarge, nil
 	}
+	return h.deliverBook(ctx, to, filename, downloadFailed, func(dst io.Writer) (int64, error) {
+		return download(ctx, h.downloads, client.FileDownloadLink(file), dst)
+	})
+}
+
+func (h *commands) kindleAddress(ctx context.Context, id int64) (string, string, error) {
+	saved, err := h.users.KindleEmail(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", registrationHint(id), nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("read Kindle address: %w", err)
+	}
+	to, hint := parseKindleEmail(saved)
+	if hint != "" {
+		return "", "Сначала задайте Kindle-адрес командой /email reader@kindle.com.", nil
+	}
+	return to, "", nil
+}
+
+func (h *commands) deliverBook(ctx context.Context, to, filename, fetchFailure string, fetch func(io.Writer) (int64, error)) (string, error) {
+	ext := strings.ToLower(path.Ext(filename))
 	dir, err := os.MkdirTemp("", "kindle-book-*")
 	if err != nil {
 		return "Не удалось создать временный каталог для книги.", fmt.Errorf("create book directory: %w", err)
@@ -80,14 +93,14 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 	if err != nil {
 		return "Не удалось создать временный файл для книги.", fmt.Errorf("create temporary book: %w", err)
 	}
-	size, err := download(ctx, h.downloads, client.FileDownloadLink(file), tmp)
+	size, err := fetch(tmp)
 	diagnostic.Close(tmp, "close downloaded book", &err)
-	if errors.Is(err, errTooLarge) {
+	if errors.Is(err, book.ErrTooLarge) {
 		h.logger.WarnContext(ctx, "Downloaded book exceeds size limit", "error", err)
 		return tooLarge, nil
 	}
 	if err != nil {
-		return downloadFailed, fmt.Errorf("download book: %w", err)
+		return fetchFailure, fmt.Errorf("download book: %w", err)
 	}
 
 	attachment := input
@@ -142,15 +155,5 @@ func download(ctx context.Context, client *http.Client, url string, dst io.Write
 	if resp.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("file download returned HTTP %d", resp.StatusCode)
 	}
-	if resp.ContentLength > book.MaxSize {
-		return 0, fmt.Errorf("%w: %d bytes advertised", errTooLarge, resp.ContentLength)
-	}
-	size, err = io.Copy(dst, io.LimitReader(resp.Body, book.MaxSize+1))
-	if size > book.MaxSize {
-		return size, fmt.Errorf("%w: read %d bytes", errTooLarge, size)
-	}
-	if err != nil {
-		return size, fmt.Errorf("copy download after %d bytes: %w", size, err)
-	}
-	return size, nil
+	return book.CopyLimited(dst, resp.Body, resp.ContentLength)
 }
