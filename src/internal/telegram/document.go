@@ -15,11 +15,11 @@ import (
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
+	"kindell_send_tg_bot/src/internal/book"
 	"kindell_send_tg_bot/src/internal/epub"
 	"kindell_send_tg_bot/src/internal/mailer"
 )
 
-const maxBookSize = 20_000_000
 const tooLarge = "Книга превышает лимит 20 МБ (20 000 000 байт)."
 const downloadFailed = "Не удалось скачать книгу из Telegram. Пришлите файл ещё раз."
 
@@ -44,7 +44,7 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 	if strings.IndexFunc(filename, unicode.IsControl) >= 0 {
 		return "Переименуйте файл и пришлите EPUB ещё раз.", nil
 	}
-	if doc.FileSize > maxBookSize {
+	if doc.FileSize > book.MaxSize {
 		return tooLarge, nil
 	}
 
@@ -52,7 +52,7 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 	if err != nil || file == nil || file.FilePath == "" {
 		return downloadFailed, nil
 	}
-	if file.FileSize > maxBookSize {
+	if file.FileSize > book.MaxSize {
 		return tooLarge, nil
 	}
 	tmp, err := os.CreateTemp("", "kindle-*.epub")
@@ -106,11 +106,11 @@ func download(ctx context.Context, url string, dst io.Writer) (int64, error) {
 	if resp.StatusCode != http.StatusOK {
 		return 0, errors.New("file download failed")
 	}
-	if resp.ContentLength > maxBookSize {
+	if resp.ContentLength > book.MaxSize {
 		return 0, errTooLarge
 	}
-	size, err := io.Copy(dst, io.LimitReader(resp.Body, maxBookSize+1))
-	if size > maxBookSize {
+	size, err := io.Copy(dst, io.LimitReader(resp.Body, book.MaxSize+1))
+	if size > book.MaxSize {
 		return 0, errTooLarge
 	}
 	return size, err

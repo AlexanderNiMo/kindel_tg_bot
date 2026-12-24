@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoad(t *testing.T) {
@@ -59,6 +60,34 @@ func TestSMTPPasswordOverride(t *testing.T) {
 		}
 		if cfg.SMTP.Password != tc.want || cfg.SMTP.Host != "mail.example.org" {
 			t.Fatal("incorrect SMTP configuration precedence")
+		}
+	}
+}
+
+func TestConversionSettings(t *testing.T) {
+	for _, tc := range []struct {
+		yaml     string
+		attempts int
+		timeout  time.Duration
+	}{
+		{"{}", 2, time.Minute},
+		{"conversion: {max_attempts: 1, attempt_timeout: 7s}", 1, 7 * time.Second},
+		{"conversion: {max_attempts: 0}", 0, 0},
+		{"conversion: {attempt_timeout: -1s}", 0, 0},
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(tc.yaml), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if tc.attempts == 0 {
+			if err == nil {
+				t.Fatal("accepted invalid settings")
+			}
+			continue
+		}
+		if err != nil || cfg.Conversion.MaxAttempts != tc.attempts || cfg.Conversion.AttemptTimeout != tc.timeout {
+			t.Fatalf("%s: %+v, %v", tc.yaml, cfg.Conversion, err)
 		}
 	}
 }

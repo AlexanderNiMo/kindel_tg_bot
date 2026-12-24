@@ -15,6 +15,15 @@ const MediaType = "application/epub+zip"
 
 // Validate checks the EPUB container and its default package without extracting book content.
 func Validate(r io.ReaderAt, size int64) error {
+	return validate(r, size, false)
+}
+
+// Validate3 additionally checks the version of a generated EPUB package.
+func Validate3(r io.ReaderAt, size int64) error {
+	return validate(r, size, true)
+}
+
+func validate(r io.ReaderAt, size int64, requireVersion3 bool) error {
 	archive, err := zip.NewReader(r, size)
 	if err != nil {
 		return err
@@ -53,8 +62,15 @@ func Validate(r io.ReaderAt, size int64) error {
 	}
 	var pkg struct {
 		XMLName xml.Name `xml:"package"`
+		Version string   `xml:"version,attr"`
 	}
-	return decodeXML(data, &pkg)
+	if err := decodeXML(data, &pkg); err != nil {
+		return err
+	}
+	if requireVersion3 && pkg.Version != "3.0" {
+		return errors.New("expected EPUB 3 package")
+	}
+	return nil
 }
 
 func readEntry(archive *zip.Reader, name string, limit int64) ([]byte, error) {

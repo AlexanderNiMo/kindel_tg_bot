@@ -15,3 +15,6 @@ smtp:
   username: ""
   password: "" # or set SMTP_PASSWORD
   timeout: 2m
+conversion:
+  max_attempts: 2
+  attempt_timeout: 1m

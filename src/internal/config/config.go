@@ -22,9 +22,15 @@ type SMTP struct {
 	Timeout  time.Duration `yaml:"timeout"`
 }
 
+type Conversion struct {
+	MaxAttempts    int           `yaml:"max_attempts"`
+	AttemptTimeout time.Duration `yaml:"attempt_timeout"`
+}
+
 type Config struct {
-	SMTP SMTP `yaml:"smtp"`
-	Auth struct {
+	Conversion Conversion `yaml:"conversion"`
+	SMTP       SMTP       `yaml:"smtp"`
+	Auth       struct {
 		SigningKey string `yaml:"signing_key"`
 	} `yaml:"auth"`
 	Database struct {
@@ -44,7 +50,7 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("read config: %w", err)
 	}
 
-	var cfg Config
+	cfg := Config{Conversion: Conversion{MaxAttempts: 2, AttemptTimeout: time.Minute}}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&cfg); err != nil {
@@ -62,6 +68,9 @@ func Load(path string) (Config, error) {
 	}
 	if password := os.Getenv("SMTP_PASSWORD"); password != "" {
 		cfg.SMTP.Password = password
+	}
+	if cfg.Conversion.MaxAttempts < 1 || cfg.Conversion.AttemptTimeout <= 0 {
+		return Config{}, errors.New("conversion.max_attempts and conversion.attempt_timeout must be positive")
 	}
 	return cfg, nil
 }

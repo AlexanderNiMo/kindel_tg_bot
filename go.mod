@@ -10,6 +10,7 @@ require (
 	github.com/urfave/cli/v3 v3.16.2
 	go.uber.org/fx v1.24.0
 	go.yaml.in/yaml/v3 v3.0.5
+	golang.org/x/text v0.41.0
 	modernc.org/sqlite v1.57.0
 )
 

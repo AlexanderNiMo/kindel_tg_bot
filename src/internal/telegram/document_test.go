@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"kindell_send_tg_bot/src/internal/book"
 )
 
 // Stream an unadvertised length so the byte limit must be enforced during the copy.
 func TestDownloadSizeBoundary(t *testing.T) {
 	chunk := make([]byte, 32*1024)
-	for _, n := range []int64{maxBookSize, maxBookSize + 1} {
+	for _, n := range []int64{book.MaxSize, book.MaxSize + 1} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.(http.Flusher).Flush()
 			for left := n; left > 0; {
@@ -24,10 +26,10 @@ func TestDownloadSizeBoundary(t *testing.T) {
 		}))
 		size, err := download(t.Context(), server.URL, io.Discard)
 		server.Close()
-		if n == maxBookSize && (err != nil || size != n) {
+		if n == book.MaxSize && (err != nil || size != n) {
 			t.Fatalf("at limit: size=%d err=%v", size, err)
 		}
-		if n > maxBookSize && !errors.Is(err, errTooLarge) {
+		if n > book.MaxSize && !errors.Is(err, errTooLarge) {
 			t.Fatalf("over limit: %v", err)
 		}
 	}
