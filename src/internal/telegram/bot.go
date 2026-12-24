@@ -44,6 +44,7 @@ func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens
 		Timeout:       2 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	logger = logger.With("component", "telegram")
 	h := commands{downloads: downloads, users: users, tokens: tokens, logger: logger, sender: sender, converter: converter}
 	return bot.New(cfg.Telegram.Token,
 		bot.WithHTTPClient(time.Minute, &http.Client{Transport: transport, Timeout: time.Minute}),
@@ -51,7 +52,7 @@ func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens
 		bot.WithNotAsyncHandlers(),
 		bot.WithAllowedUpdates(bot.AllowedUpdates{"message"}),
 		bot.WithDefaultHandler(h.handle),
-		bot.WithErrorsHandler(func(error) { logger.Error("Telegram polling failed") }),
+		bot.WithErrorsHandler(func(err error) { logger.Error("Telegram polling failed", "error", telegramError("polling", err)) }),
 	)
 }
 
@@ -78,20 +79,22 @@ func (h *commands) handle(ctx context.Context, client *bot.Bot, update *models.U
 			text, err = h.respond(ctx, m.From.ID, command, argument)
 		}
 		if err != nil {
-			h.logger.Error("User database request failed", "error", err)
-			text = "База данных недоступна. Попробуйте позже."
+			h.logger.ErrorContext(ctx, "Handling Telegram update failed", "update_id", update.ID, "error", err)
+			if text == "" {
+				text = "База данных недоступна. Попробуйте позже."
+			}
 		}
 	}
 	_, err := client.SendMessage(ctx, &bot.SendMessageParams{ChatID: m.Chat.ID, Text: text})
-	if err != nil && ctx.Err() == nil {
-		h.logger.Error("Telegram reply failed")
+	if err != nil {
+		h.logger.ErrorContext(ctx, "Telegram reply failed", "update_id", update.ID, "error", telegramError("sendMessage", err))
 	}
 }
 
 func (h *commands) respond(ctx context.Context, id int64, command, argument string) (string, error) {
 	exists, err := h.users.Registered(ctx, id)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("check registration: %w", err)
 	}
 	if exists {
 		if command == "/email" {
@@ -103,9 +106,13 @@ func (h *commands) respond(ctx context.Context, id int64, command, argument stri
 		return registrationHint(id), nil
 	}
 	if len(strings.Fields(argument)) != 1 {
+		h.logger.WarnContext(ctx, "Invalid registration command arguments")
 		return "Введите /auth <токен>.", nil
 	}
 	err = h.tokens.Verify(argument, id)
+	if err != nil {
+		h.logger.WarnContext(ctx, "Registration token rejected", "error", err)
+	}
 	switch {
 	case errors.Is(err, auth.ErrExpired):
 		return "Срок действия токена истёк. Запросите новый у администратора.", nil
@@ -115,7 +122,7 @@ func (h *commands) respond(ctx context.Context, id int64, command, argument stri
 		return "Недействительный токен.", nil
 	}
 	if err := h.users.Register(ctx, id); err != nil {
-		return "", err
+		return "", fmt.Errorf("register user: %w", err)
 	}
 	return accessGranted, nil
 }

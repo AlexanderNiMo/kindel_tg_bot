@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/beevik/etree"
+
+	"kindell_send_tg_bot/src/internal/diagnostic"
 )
 
 // Calibre splits chapters into XHTML files and resolves links before it writes the
@@ -34,12 +36,12 @@ type citation struct {
 	note fragment
 }
 
-func addNoteBacklinks(ctx context.Context, input, output string, notes map[string]bool) error {
+func addNoteBacklinks(ctx context.Context, input, output string, notes map[string]bool) (err error) {
 	z, err := zip.OpenReader(input)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = z.Close() }()
+	defer diagnostic.Close(z, "close Calibre EPUB", &err)
 	docs := map[string]*etree.Document{}
 	anchors := map[fragment]*etree.Element{}
 	type linkDestination struct {
@@ -61,7 +63,7 @@ func addNoteBacklinks(ctx context.Context, input, output string, notes map[strin
 			return err
 		}
 		_, err = doc.ReadFrom(r)
-		_ = r.Close()
+		diagnostic.Close(r, "close XHTML entry", &err)
 		if err != nil {
 			return err
 		}
@@ -147,12 +149,12 @@ func inNavigation(el *etree.Element) bool {
 }
 
 // Copy untouched entries verbatim, including the first, uncompressed mimetype.
-func writeBook(ctx context.Context, files []*zip.File, changed map[string]*etree.Document, output string) error {
+func writeBook(ctx context.Context, files []*zip.File, changed map[string]*etree.Document, output string) (err error) {
 	f, err := os.Create(output)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
+	defer diagnostic.Close(f, "close rewritten EPUB", &err)
 	w := zip.NewWriter(f)
 	for _, entry := range files {
 		if err := ctx.Err(); err != nil {

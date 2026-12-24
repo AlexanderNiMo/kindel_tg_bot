@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/jpeg"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path"
@@ -93,7 +94,7 @@ func TestCalibreFallback(t *testing.T) {
 	}
 	cfg := config.Config{Conversion: config.Conversion{MaxAttempts: 2, AttemptTimeout: time.Minute}}
 	var client *Client
-	app := fx.New(fx.NopLogger, fx.Supply(cfg), Module, fx.Populate(&client))
+	app := fx.New(fx.NopLogger, fx.Supply(cfg, slog.Default()), Module, fx.Populate(&client))
 	if err := app.Err(); err != nil {
 		t.Fatal(err)
 	}

@@ -7,9 +7,12 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"regexp"
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"kindell_send_tg_bot/src/internal/diagnostic"
 )
 
 type SMTP struct {
@@ -51,6 +54,8 @@ type Config struct {
 	} `yaml:"log"`
 }
 
+var yamlLine = regexp.MustCompile(`(?:^|\s)line ([0-9]+):`)
+
 func Load(path string) (Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -62,9 +67,16 @@ func Load(path string) (Config, error) {
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&cfg); err != nil {
 		// Parser errors can contain values from the configuration, including secrets.
-		return Config{}, errors.New("invalid YAML configuration: check field names, types and log.level")
+		reason := "invalid YAML configuration"
+		if line := yamlLine.FindStringSubmatch(err.Error()); line != nil {
+			reason += " at line " + line[1]
+		}
+		return Config{}, fmt.Errorf("read %s: %w", path, diagnostic.Describe(reason+": check field names, types and log.level", err))
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
+		if err != nil {
+			return Config{}, fmt.Errorf("read %s: %w", path, diagnostic.Describe("expected a single YAML configuration document", err))
+		}
 		return Config{}, errors.New("expected a single YAML configuration document")
 	}
 	if token := os.Getenv("TELEGRAM_BOT_TOKEN"); token != "" {

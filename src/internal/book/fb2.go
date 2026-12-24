@@ -13,13 +13,15 @@ import (
 	"strings"
 
 	"golang.org/x/text/encoding/charmap"
+
+	"kindell_send_tg_bot/src/internal/diagnostic"
 )
 
 // MaxSize is the inclusive limit for uploaded books, in bytes.
 const MaxSize = 20_000_000
 
 // ValidateFB2 checks the downloaded file before any converter sees it.
-func ValidateFB2(ctx context.Context, path string) error {
+func ValidateFB2(ctx context.Context, path string) (err error) {
 	if !strings.EqualFold(filepath.Ext(path), ".fb2") {
 		return errors.New("expected .fb2 extension")
 	}
@@ -27,7 +29,7 @@ func ValidateFB2(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
+	defer diagnostic.Close(f, "close FB2 input", &err)
 	info, err := f.Stat()
 	if err != nil {
 		return err

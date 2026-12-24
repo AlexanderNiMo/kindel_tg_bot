@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -120,10 +121,10 @@ func TestRegistrationAndRestart(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-	start := func(t *testing.T, cfgPath, endpoint string) {
+	start := func(t *testing.T, cfgPath, endpoint string, options ...fx.Option) {
 		t.Helper()
 		var client *bot.Bot
-		app := fxtest.New(t, appOptions(cfgPath), fx.Populate(&client))
+		app := fxtest.New(t, appOptions(cfgPath), fx.Populate(&client), fx.Options(options...))
 		bot.WithServerURL(endpoint)(client)
 		app.RequireStart()
 		t.Cleanup(func() { app.RequireStop() })
@@ -180,7 +181,12 @@ func TestRegistrationAndRestart(t *testing.T) {
 		check(t, message{42, "/email group@kindle.com", "group"}, "личный чат")
 	})
 	t.Run("EPUB delivery", func(t *testing.T) {
-		start(t, configPath, api.URL)
+		logFile, err := os.CreateTemp(t.TempDir(), "bot.log")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = logFile.Close() })
+		start(t, configPath, api.URL, fx.Replace(slog.New(slog.NewJSONHandler(logFile, nil))))
 		skip := doc
 		skip.FileSize = 20_000_001
 		check(t, message{42, skip, "private"}, "20 МБ")
@@ -214,6 +220,7 @@ func TestRegistrationAndRestart(t *testing.T) {
 		if box.connections.Load() != 4 {
 			t.Fatal("unexpected SMTP retries")
 		}
+		checkDeliveryFailureLogs(t, logFile.Name())
 		remaining, err := filepath.Glob(filepath.Join(tmp, "kindle-book-*"))
 		if err != nil || len(remaining) != 0 {
 			t.Fatalf("temporary files %v, err=%v", remaining, err)

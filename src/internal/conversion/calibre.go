@@ -15,22 +15,27 @@ import (
 	"strings"
 
 	"kindell_send_tg_bot/src/internal/book"
+	"kindell_send_tg_bot/src/internal/diagnostic"
 )
 
 type calibre struct{}
 
-func (calibre) Convert(ctx context.Context, input, output string) error {
+func (calibre) Convert(ctx context.Context, input, output string) (err error) {
 	// Keep the extracted cover, raw EPUB and Calibre's intermediate files private to this attempt.
 	work, err := os.MkdirTemp(filepath.Dir(output), "calibre-*")
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.RemoveAll(work) }()
+	defer func() {
+		if cleanupErr := os.RemoveAll(work); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove Calibre working directory: %w", cleanupErr))
+		}
+	}()
 	f, err := os.Open(input)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
+	defer diagnostic.Close(f, "close Calibre input", &err)
 	meta, err := readCalibreInput(ctx, f, work)
 	if err != nil {
 		return fmt.Errorf("read Calibre input: %w", err)
@@ -51,7 +56,10 @@ func (calibre) Convert(ctx context.Context, input, output string) error {
 	if len(meta.notes) == 0 {
 		return os.Rename(raw, output)
 	}
-	return addNoteBacklinks(ctx, raw, output, meta.notes)
+	if err := addNoteBacklinks(ctx, raw, output, meta.notes); err != nil {
+		return fmt.Errorf("restore Calibre note backlinks: %w", err)
+	}
+	return nil
 }
 
 type calibreInput struct {

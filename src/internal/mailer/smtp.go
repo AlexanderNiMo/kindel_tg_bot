@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -18,9 +19,12 @@ import (
 // ErrUnconfirmed means the final SMTP acknowledgement could not be read.
 var ErrUnconfirmed = errors.New("SMTP acceptance unconfirmed")
 
-type Sender struct{ cfg config.SMTP }
+type Sender struct {
+	cfg    config.SMTP
+	logger *slog.Logger
+}
 
-func newSender(cfg config.Config) (*Sender, error) {
+func newSender(cfg config.Config, logger *slog.Logger) (*Sender, error) {
 	s := cfg.SMTP
 	if strings.TrimSpace(s.Host) == "" || s.Port < 1 || s.Port > 65535 || s.Timeout <= 0 {
 		return nil, errors.New("configure smtp.host, smtp.port and a positive smtp.timeout")
@@ -40,7 +44,7 @@ func newSender(cfg config.Config) (*Sender, error) {
 	if (s.Username == "") != (s.Password == "") {
 		return nil, errors.New("configure both smtp.username and smtp.password for authentication")
 	}
-	return &Sender{s}, nil
+	return &Sender{cfg: s, logger: logger.With("component", "smtp")}, nil
 }
 
 func (s *Sender) From() string { return s.cfg.From }
@@ -51,15 +55,20 @@ func (s *Sender) Send(ctx context.Context, to, filename string, book io.Reader) 
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port)))
 	if err != nil {
-		return err
+		return s.failure(ctx, "connect", err)
 	}
-	defer func() { _ = conn.Close() }()
+	closeConn := func() {
+		if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			s.logger.WarnContext(ctx, "Closing SMTP connection failed", "reason", failureReason(ctx, err))
+		}
+	}
+	defer closeConn()
 	// Closing the socket interrupts blocked SMTP calls when the bot shuts down.
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stop := context.AfterFunc(ctx, closeConn)
 	defer stop()
 	deadline, _ := ctx.Deadline()
 	if err := conn.SetDeadline(deadline); err != nil {
-		return err
+		return s.failure(ctx, "set_deadline", err)
 	}
 	tlsConfig := &tls.Config{ServerName: s.cfg.Host, MinVersion: tls.VersionTLS12}
 	transport := conn
@@ -68,39 +77,41 @@ func (s *Sender) Send(ctx context.Context, to, filename string, book io.Reader) 
 	}
 	client, err := smtp.NewClient(transport, s.cfg.Host)
 	if err != nil {
-		return err
+		return s.failure(ctx, "greeting", err)
 	}
 	if s.cfg.TLS == "starttls" {
 		if err := client.StartTLS(tlsConfig); err != nil {
-			return err
+			return s.failure(ctx, "starttls", err)
 		}
 	}
 	if s.cfg.Username != "" {
 		if err := client.Auth(smtp.PlainAuth("", s.cfg.Username, s.cfg.Password, s.cfg.Host)); err != nil {
-			return err
+			return s.failure(ctx, "auth", err)
 		}
 	}
 	if err := client.Mail(s.cfg.From); err != nil {
-		return err
+		return s.failure(ctx, "mail_from", err)
 	}
 	if err := client.Rcpt(to); err != nil {
-		return err
+		return s.failure(ctx, "rcpt_to", err)
 	}
 	data, err := client.Data()
 	if err != nil {
-		return err
+		return s.failure(ctx, "data", err)
 	}
-	if err := writeMessage(data, s.cfg.From, to, filename, book); err != nil {
-		return err // Abort the connection before ending DATA.
+	if err := writeMessage(ctx, data, s.cfg.From, to, filename, book); err != nil {
+		return s.failure(ctx, "write_message", err) // Abort the connection before ending DATA.
 	}
 	if err := data.Close(); err != nil {
 		var rejection *textproto.Error
 		if errors.As(err, &rejection) {
-			return err
+			return s.failure(ctx, "acknowledgement", err)
 		}
-		return errors.Join(ErrUnconfirmed, err)
+		return s.failure(ctx, "acknowledgement", errors.Join(ErrUnconfirmed, err))
 	}
 	// DATA was accepted. A failed QUIT cannot undo acceptance.
-	_ = client.Quit()
+	if err := client.Quit(); err != nil {
+		s.logger.WarnContext(ctx, "SMTP QUIT failed after acceptance", "stage", "quit", "reason", failureReason(ctx, err))
+	}
 	return nil
 }

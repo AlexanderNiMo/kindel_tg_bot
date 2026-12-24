@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"kindell_send_tg_bot/src/internal/book"
 	"kindell_send_tg_bot/src/internal/conversion"
+	"kindell_send_tg_bot/src/internal/diagnostic"
 	"kindell_send_tg_bot/src/internal/epub"
 	"kindell_send_tg_bot/src/internal/mailer"
 )
@@ -32,7 +34,7 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 		return registrationHint(id), nil
 	}
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read Kindle address: %w", err)
 	}
 	to, hint := parseKindleEmail(saved)
 	if hint != "" {
@@ -41,25 +43,32 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 	filename := path.Base(strings.ReplaceAll(doc.FileName, "\\", "/"))
 	ext := strings.ToLower(path.Ext(filename))
 	if ext != ".epub" && ext != ".fb2" {
+		h.logger.WarnContext(ctx, "Unsupported document extension")
 		return "Пришлите книгу в формате FB2 или EPUB.", nil
 	}
 	if strings.IndexFunc(filename, unicode.IsControl) >= 0 {
+		h.logger.WarnContext(ctx, "Document name contains control characters")
 		return "Переименуйте файл и пришлите книгу ещё раз.", nil
 	}
 	if doc.FileSize > book.MaxSize {
+		h.logger.WarnContext(ctx, "Document exceeds size limit", "size_bytes", doc.FileSize, "limit_bytes", book.MaxSize)
 		return tooLarge, nil
 	}
 
 	file, err := client.GetFile(ctx, &bot.GetFileParams{FileID: doc.FileID})
-	if err != nil || file == nil || file.FilePath == "" {
-		return downloadFailed, nil
+	if err != nil {
+		return downloadFailed, telegramError("getFile", err)
+	}
+	if file == nil || file.FilePath == "" {
+		return downloadFailed, errors.New("telegram getFile returned no file path")
 	}
 	if file.FileSize > book.MaxSize {
+		h.logger.WarnContext(ctx, "Telegram file exceeds size limit", "size_bytes", file.FileSize, "limit_bytes", book.MaxSize)
 		return tooLarge, nil
 	}
 	dir, err := os.MkdirTemp("", "kindle-book-*")
 	if err != nil {
-		return "Не удалось создать временный каталог для книги.", nil
+		return "Не удалось создать временный каталог для книги.", fmt.Errorf("create book directory: %w", err)
 	}
 	defer func() {
 		if err := os.RemoveAll(dir); err != nil {
@@ -69,15 +78,16 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 	input := filepath.Join(dir, "book"+ext)
 	tmp, err := os.Create(input)
 	if err != nil {
-		return "Не удалось создать временный файл для книги.", nil
+		return "Не удалось создать временный файл для книги.", fmt.Errorf("create temporary book: %w", err)
 	}
 	size, err := download(ctx, h.downloads, client.FileDownloadLink(file), tmp)
-	closeErr := tmp.Close()
+	diagnostic.Close(tmp, "close downloaded book", &err)
 	if errors.Is(err, errTooLarge) {
+		h.logger.WarnContext(ctx, "Downloaded book exceeds size limit", "error", err)
 		return tooLarge, nil
 	}
-	if err != nil || closeErr != nil {
-		return downloadFailed, nil
+	if err != nil {
+		return downloadFailed, fmt.Errorf("download book: %w", err)
 	}
 
 	attachment := input
@@ -85,21 +95,26 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 		attachment = filepath.Join(dir, "book.epub")
 		err := h.converter.Convert(ctx, input, attachment)
 		if errors.Is(err, conversion.ErrInvalidFB2) {
+			h.logger.WarnContext(ctx, "FB2 validation failed", "error", err)
 			return "Не удалось проверить FB2. Проверьте файл и пришлите книгу ещё раз.", nil
 		}
 		if err != nil {
-			h.logger.Error("FB2 conversion failed", "error", err)
-			return "Не удалось преобразовать FB2 в EPUB.", nil
+			return "Не удалось преобразовать FB2 в EPUB.", fmt.Errorf("convert FB2 to EPUB: %w", err)
 		}
 		filename = strings.TrimSuffix(filename, path.Ext(filename)) + ".epub"
 	}
 	f, err := os.Open(attachment)
 	if err != nil {
-		return "Не удалось прочитать книгу для отправки.", nil
+		return "Не удалось прочитать книгу для отправки.", fmt.Errorf("open EPUB attachment: %w", err)
 	}
-	defer func() { _ = f.Close() }()
+	defer func() {
+		if err := f.Close(); err != nil {
+			h.logger.ErrorContext(ctx, "Close EPUB attachment failed", "error", err)
+		}
+	}()
 	if ext == ".epub" {
 		if err := epub.Validate(f, size); err != nil {
+			h.logger.WarnContext(ctx, "EPUB validation failed", "size_bytes", size, "error", err)
 			return "Не удалось проверить EPUB. Проверьте файл и пришлите книгу ещё раз.", nil
 		}
 	}
@@ -114,25 +129,28 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 	}
 }
 
-func download(ctx context.Context, client *http.Client, url string, dst io.Writer) (int64, error) {
+func download(ctx context.Context, client *http.Client, url string, dst io.Writer) (size int64, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return 0, err
+		return 0, telegramError("create download request", err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, telegramError("download request", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer diagnostic.Close(resp.Body, "close download response", &err)
 	if resp.StatusCode != http.StatusOK {
-		return 0, errors.New("file download failed")
+		return 0, fmt.Errorf("file download returned HTTP %d", resp.StatusCode)
 	}
 	if resp.ContentLength > book.MaxSize {
-		return 0, errTooLarge
+		return 0, fmt.Errorf("%w: %d bytes advertised", errTooLarge, resp.ContentLength)
 	}
-	size, err := io.Copy(dst, io.LimitReader(resp.Body, book.MaxSize+1))
+	size, err = io.Copy(dst, io.LimitReader(resp.Body, book.MaxSize+1))
 	if size > book.MaxSize {
-		return 0, errTooLarge
+		return size, fmt.Errorf("%w: read %d bytes", errTooLarge, size)
 	}
-	return size, err
+	if err != nil {
+		return size, fmt.Errorf("copy download after %d bytes: %w", size, err)
+	}
+	return size, nil
 }

@@ -2,12 +2,14 @@ package auth
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
 	"kindell_send_tg_bot/src/internal/config"
+	"kindell_send_tg_bot/src/internal/diagnostic"
 )
 
 type Tokens struct {
@@ -55,10 +57,15 @@ func (s *Tokens) Verify(raw string, userID int64) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, jwt.ErrTokenExpired):
-		return ErrExpired
+		return diagnostic.Describe(ErrExpired.Error(), errors.Join(ErrExpired, err))
 	case errors.Is(err, jwt.ErrTokenInvalidSubject):
-		return ErrWrongUser
+		return diagnostic.Describe(ErrWrongUser.Error(), errors.Join(ErrWrongUser, err))
 	default:
-		return ErrInvalid
+		for _, cause := range []error{jwt.ErrTokenMalformed, jwt.ErrTokenSignatureInvalid, jwt.ErrTokenRequiredClaimMissing, jwt.ErrTokenUnverifiable} {
+			if errors.Is(err, cause) {
+				return diagnostic.Describe(fmt.Sprintf("%v: %v", ErrInvalid, cause), errors.Join(ErrInvalid, err))
+			}
+		}
+		return diagnostic.Describe(ErrInvalid.Error(), errors.Join(ErrInvalid, err))
 	}
 }

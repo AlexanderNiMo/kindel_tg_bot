@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,7 +104,7 @@ func TestClientAttempts(t *testing.T) {
 			if tc.name == "attempt timeout" {
 				settings.AttemptTimeout = 25 * time.Millisecond
 			}
-			client := Client{settings: settings, converters: []Converter{record(tc.first), record(write(good))}}
+			client := Client{logger: slog.Default(), settings: settings, converters: []Converter{record(tc.first), record(write(good))}}
 			err := client.Convert(ctx, in, out)
 			if tc.invalid && err == nil {
 				t.Fatal("accepted invalid FB2")
@@ -143,7 +144,7 @@ func TestFBCConversion(t *testing.T) {
 	}
 	var client *Client
 	cfg := config.Config{Conversion: config.Conversion{MaxAttempts: 1, AttemptTimeout: time.Minute}}
-	app := fx.New(fx.NopLogger, fx.Supply(cfg), Module, fx.Populate(&client))
+	app := fx.New(fx.NopLogger, fx.Supply(cfg, slog.Default()), Module, fx.Populate(&client))
 	if err := app.Err(); err != nil {
 		t.Fatal(err)
 	}

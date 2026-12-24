@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/mail"
 	"net/textproto"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,6 +25,56 @@ type testMailbox struct {
 	data        chan []byte
 	connections atomic.Int32
 	mode        atomic.Value
+}
+
+func checkDeliveryFailureLogs(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("@kindle.com")) {
+		t.Fatal("SMTP log contains a recipient address")
+	}
+	var messages []string
+	var downloadError, validationError bool
+	for line := range bytes.Lines(data) {
+		var event struct {
+			Component, Level, Msg, Stage, Reason, Error string
+			Code                                        int    `json:"smtp_code"`
+			Status                                      string `json:"enhanced_status"`
+		}
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Component == "telegram" {
+			downloadError = downloadError || (event.Level == "ERROR" && strings.Contains(event.Error, "download book: file download returned HTTP 404"))
+			validationError = validationError || (event.Level == "WARN" && strings.Contains(event.Error, "open EPUB ZIP"))
+		}
+		if event.Component != "smtp" {
+			continue
+		}
+		if event.Level != "ERROR" || event.Stage != "acknowledgement" {
+			t.Fatalf("unexpected SMTP event: %+v", event)
+		}
+		switch event.Msg {
+		case "SMTP delivery failed":
+			if event.Code != 554 || event.Status != "5.7.1" {
+				t.Fatalf("missing rejection codes: %+v", event)
+			}
+		case "SMTP acceptance unconfirmed":
+			if event.Reason != "connection closed by peer" {
+				t.Fatalf("unexpected reason: %+v", event)
+			}
+		}
+		messages = append(messages, event.Msg)
+	}
+	if !downloadError || !validationError {
+		t.Fatalf("missing diagnostic for download (%t) or validation (%t)", downloadError, validationError)
+	}
+	if strings.Join(messages, ", ") != "SMTP delivery failed, SMTP acceptance unconfirmed" {
+		t.Fatalf("unexpected SMTP events: %v", messages)
+	}
 }
 
 func openMailbox(t *testing.T) *testMailbox {
@@ -87,7 +139,7 @@ func (b *testMailbox) receive(conn net.Conn) error {
 			case "drop":
 				return nil
 			case "reject":
-				_, err := io.WriteString(conn, "554 refused\r\n")
+				_, err := fmt.Fprintf(conn, "554 5.7.1 delivery refused for %s\r\n", recipient)
 				return err
 			default:
 				b.envelope <- recipient

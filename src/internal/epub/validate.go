@@ -9,6 +9,8 @@ import (
 	"io"
 	"io/fs"
 	"strings"
+
+	"kindell_send_tg_bot/src/internal/diagnostic"
 )
 
 const MediaType = "application/epub+zip"
@@ -26,11 +28,11 @@ func Validate3(r io.ReaderAt, size int64) error {
 func validate(r io.ReaderAt, size int64, requireVersion3 bool) error {
 	archive, err := zip.NewReader(r, size)
 	if err != nil {
-		return err
+		return fmt.Errorf("open EPUB ZIP: %w", err)
 	}
 	mime, err := readEntry(archive, "mimetype", int64(len(MediaType)))
 	if err != nil {
-		return err
+		return fmt.Errorf("read EPUB mimetype: %w", err)
 	}
 	if string(mime) != MediaType {
 		return errors.New("invalid EPUB mimetype")
@@ -38,7 +40,7 @@ func validate(r io.ReaderAt, size int64, requireVersion3 bool) error {
 
 	container, err := readEntry(archive, "META-INF/container.xml", 1<<20)
 	if err != nil {
-		return err
+		return fmt.Errorf("read EPUB container.xml: %w", err)
 	}
 	var index struct {
 		XMLName xml.Name `xml:"container"`
@@ -47,7 +49,7 @@ func validate(r io.ReaderAt, size int64, requireVersion3 bool) error {
 		} `xml:"rootfiles>rootfile"`
 	}
 	if err := decodeXML(container, &index); err != nil {
-		return err
+		return fmt.Errorf("decode EPUB container.xml: %w", err)
 	}
 	if len(index.Roots) == 0 {
 		return errors.New("missing EPUB rootfile")
@@ -58,14 +60,14 @@ func validate(r io.ReaderAt, size int64, requireVersion3 bool) error {
 	}
 	data, err := readEntry(archive, name, 8<<20)
 	if err != nil {
-		return err
+		return fmt.Errorf("read EPUB package: %w", err)
 	}
 	var pkg struct {
 		XMLName xml.Name `xml:"package"`
 		Version string   `xml:"version,attr"`
 	}
 	if err := decodeXML(data, &pkg); err != nil {
-		return err
+		return fmt.Errorf("decode EPUB package: %w", err)
 	}
 	if requireVersion3 && pkg.Version != "3.0" {
 		return errors.New("expected EPUB 3 package")
@@ -73,13 +75,13 @@ func validate(r io.ReaderAt, size int64, requireVersion3 bool) error {
 	return nil
 }
 
-func readEntry(archive *zip.Reader, name string, limit int64) ([]byte, error) {
+func readEntry(archive *zip.Reader, name string, limit int64) (data []byte, err error) {
 	file, err := archive.Open(name)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	defer diagnostic.Close(file, "close EPUB entry", &err)
+	data, err = io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
 		return nil, err
 	}

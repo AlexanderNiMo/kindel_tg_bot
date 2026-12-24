@@ -25,11 +25,11 @@ func newUsers(lc fx.Lifecycle, cfg config.Config) (*Users, error) {
 	lc.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-				return err
+				return fmt.Errorf("create database directory: %w", err)
 			}
 			db, err := sql.Open("sqlite", path)
 			if err != nil {
-				return err
+				return fmt.Errorf("open SQLite database: %w", err)
 			}
 			db.SetMaxOpenConns(1)
 			if err = migrate(ctx, db); err != nil {
@@ -38,7 +38,12 @@ func newUsers(lc fx.Lifecycle, cfg config.Config) (*Users, error) {
 			users.db = db
 			return nil
 		},
-		OnStop: func(context.Context) error { return users.db.Close() },
+		OnStop: func(context.Context) error {
+			if err := users.db.Close(); err != nil {
+				return fmt.Errorf("close SQLite database: %w", err)
+			}
+			return nil
+		},
 	})
 	return users, nil
 }

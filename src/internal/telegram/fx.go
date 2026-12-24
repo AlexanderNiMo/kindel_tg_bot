@@ -2,7 +2,7 @@ package telegram
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/go-telegram/bot"
@@ -20,7 +20,7 @@ func registerLifecycle(lifecycle fx.Lifecycle, client *bot.Bot, logger *slog.Log
 	lifecycle.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
 			if _, err := client.GetMe(ctx); err != nil {
-				return errors.New("telegram getMe failed: check telegram.token, telegram.proxy and network connectivity")
+				return telegramError("getMe", err)
 			}
 			pollCtx, stop := context.WithCancel(context.Background())
 			cancel = stop
@@ -37,7 +37,7 @@ func registerLifecycle(lifecycle fx.Lifecycle, client *bot.Bot, logger *slog.Log
 			case <-done:
 				return nil
 			case <-ctx.Done():
-				return ctx.Err()
+				return fmt.Errorf("stop Telegram polling: %w", ctx.Err())
 			}
 		},
 	})

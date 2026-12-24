@@ -2,6 +2,7 @@ package conversion
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 )
@@ -13,5 +14,8 @@ func (fbc) Convert(ctx context.Context, inputPath, outputPath string) error {
 	// fbc creates a log in its working directory or, as a fallback, in TMPDIR.
 	cmd.Dir = filepath.Dir(outputPath)
 	cmd.Env = append(cmd.Environ(), "TMPDIR="+cmd.Dir)
-	return cmd.Run()
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("run fbc convert: %w", err)
+	}
+	return nil
 }

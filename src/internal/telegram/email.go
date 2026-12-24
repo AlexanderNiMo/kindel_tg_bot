@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"fmt"
 	"net/mail"
 	"strings"
 )
@@ -9,10 +10,11 @@ import (
 func (h *commands) setEmail(ctx context.Context, id int64, input string) (string, error) {
 	email, hint := parseKindleEmail(input)
 	if hint != "" {
+		h.logger.WarnContext(ctx, "Kindle address rejected")
 		return hint, nil
 	}
 	if err := h.users.SetKindleEmail(ctx, id, email); err != nil {
-		return "", err
+		return "", fmt.Errorf("save Kindle address: %w", err)
 	}
 	return "Kindle-адрес сохранён: " + email + "\nДобавьте " + h.sender.From() + " в список разрешённых отправителей в настройках Kindle, затем пришлите EPUB.", nil
 }
