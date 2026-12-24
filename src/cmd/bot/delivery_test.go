@@ -80,6 +80,11 @@ func checkFB2Delivery(t *testing.T, box *testMailbox, tmp string, send func(*tes
 			if err != nil || len(remaining) != 0 {
 				t.Fatalf("temporary files %v, err=%v", remaining, err)
 			}
+			logs, err := filepath.Glob(filepath.Join(tmp, "fbc*.log"))
+			if err != nil || len(logs) != 0 {
+				t.Fatalf("converter logs left in TMPDIR: %v, err=%v", logs, err)
+			}
+
 		})
 	}
 }
