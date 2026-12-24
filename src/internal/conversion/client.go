@@ -12,6 +12,9 @@ import (
 	"kindell_send_tg_bot/src/internal/epub"
 )
 
+// ErrInvalidFB2 identifies failures in input validation before any conversion attempt.
+var ErrInvalidFB2 = errors.New("invalid FB2")
+
 // Converter writes an EPUB to a new path and stops when ctx is cancelled.
 type Converter interface {
 	Convert(ctx context.Context, inputPath, outputPath string) error
@@ -30,7 +33,7 @@ func (c *Client) Convert(ctx context.Context, inputPath, outputPath string) erro
 		return err
 	}
 	if err := book.ValidateFB2(ctx, inputPath); err != nil {
-		return fmt.Errorf("validate FB2: %w", err)
+		return fmt.Errorf("%w: %w", ErrInvalidFB2, err)
 	}
 	outputPath, err = filepath.Abs(outputPath)
 	if err != nil {

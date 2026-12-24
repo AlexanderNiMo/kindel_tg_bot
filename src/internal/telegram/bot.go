@@ -13,6 +13,7 @@ import (
 
 	"kindell_send_tg_bot/src/internal/auth"
 	"kindell_send_tg_bot/src/internal/config"
+	"kindell_send_tg_bot/src/internal/conversion"
 	"kindell_send_tg_bot/src/internal/mailer"
 	"kindell_send_tg_bot/src/internal/storage"
 )
@@ -20,17 +21,18 @@ import (
 const accessGranted = "Доступ активен. Чтобы задать или изменить Kindle-адрес, отправьте /email reader@kindle.com."
 
 type commands struct {
-	sender *mailer.Sender
-	users  *storage.Users
-	tokens *auth.Tokens
-	logger *slog.Logger
+	converter *conversion.Client
+	sender    *mailer.Sender
+	users     *storage.Users
+	tokens    *auth.Tokens
+	logger    *slog.Logger
 }
 
-func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens *auth.Tokens, sender *mailer.Sender) (*bot.Bot, error) {
+func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens *auth.Tokens, sender *mailer.Sender, converter *conversion.Client) (*bot.Bot, error) {
 	if strings.TrimSpace(cfg.Telegram.Token) == "" {
 		return nil, errors.New("telegram.token is required")
 	}
-	h := commands{users: users, tokens: tokens, logger: logger, sender: sender}
+	h := commands{users: users, tokens: tokens, logger: logger, sender: sender, converter: converter}
 	return bot.New(cfg.Telegram.Token,
 		bot.WithSkipGetMe(), // Checked by the Fx start hook.
 		bot.WithNotAsyncHandlers(),

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -16,6 +17,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"kindell_send_tg_bot/src/internal/book"
+	"kindell_send_tg_bot/src/internal/conversion"
 	"kindell_send_tg_bot/src/internal/epub"
 	"kindell_send_tg_bot/src/internal/mailer"
 )
@@ -38,11 +40,12 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 		return "Сначала задайте Kindle-адрес командой /email reader@kindle.com.", nil
 	}
 	filename := path.Base(strings.ReplaceAll(doc.FileName, "\\", "/"))
-	if !strings.EqualFold(path.Ext(filename), ".epub") {
-		return "Пока поддерживается только формат EPUB. Пришлите файл с расширением .epub.", nil
+	ext := strings.ToLower(path.Ext(filename))
+	if ext != ".epub" && ext != ".fb2" {
+		return "Пришлите книгу в формате FB2 или EPUB.", nil
 	}
 	if strings.IndexFunc(filename, unicode.IsControl) >= 0 {
-		return "Переименуйте файл и пришлите EPUB ещё раз.", nil
+		return "Переименуйте файл и пришлите книгу ещё раз.", nil
 	}
 	if doc.FileSize > book.MaxSize {
 		return tooLarge, nil
@@ -55,29 +58,53 @@ func (h *commands) sendDocument(ctx context.Context, client *bot.Bot, id int64, 
 	if file.FileSize > book.MaxSize {
 		return tooLarge, nil
 	}
-	tmp, err := os.CreateTemp("", "kindle-*.epub")
+	dir, err := os.MkdirTemp("", "kindle-book-*")
+	if err != nil {
+		return "Не удалось создать временный каталог для книги.", nil
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			h.logger.Error("Removing temporary book directory failed", "error", err)
+		}
+	}()
+	input := filepath.Join(dir, "book"+ext)
+	tmp, err := os.Create(input)
 	if err != nil {
 		return "Не удалось создать временный файл для книги.", nil
 	}
-	defer func() {
-		if err := tmp.Close(); err != nil {
-			h.logger.Error("Closing temporary book failed")
-		}
-		if err := os.Remove(tmp.Name()); err != nil {
-			h.logger.Error("Removing temporary book failed")
-		}
-	}()
 	size, err := download(ctx, client.FileDownloadLink(file), tmp)
+	closeErr := tmp.Close()
 	if errors.Is(err, errTooLarge) {
 		return tooLarge, nil
 	}
-	if err != nil {
+	if err != nil || closeErr != nil {
 		return downloadFailed, nil
 	}
-	if err := epub.Validate(tmp, size); err != nil {
-		return "Не удалось проверить EPUB. Проверьте файл и пришлите книгу ещё раз.", nil
+
+	attachment := input
+	if ext == ".fb2" {
+		attachment = filepath.Join(dir, "book.epub")
+		err := h.converter.Convert(ctx, input, attachment)
+		if errors.Is(err, conversion.ErrInvalidFB2) {
+			return "Не удалось проверить FB2. Проверьте файл и пришлите книгу ещё раз.", nil
+		}
+		if err != nil {
+			h.logger.Error("FB2 conversion failed", "error", err)
+			return "Не удалось преобразовать FB2 в EPUB.", nil
+		}
+		filename = strings.TrimSuffix(filename, path.Ext(filename)) + ".epub"
 	}
-	err = h.sender.Send(ctx, to, filename, io.NewSectionReader(tmp, 0, size))
+	f, err := os.Open(attachment)
+	if err != nil {
+		return "Не удалось прочитать книгу для отправки.", nil
+	}
+	defer func() { _ = f.Close() }()
+	if ext == ".epub" {
+		if err := epub.Validate(f, size); err != nil {
+			return "Не удалось проверить EPUB. Проверьте файл и пришлите книгу ещё раз.", nil
+		}
+	}
+	err = h.sender.Send(ctx, to, filename, f)
 	switch {
 	case errors.Is(err, mailer.ErrUnconfirmed):
 		return "Почтовый сервис не подтвердил приём письма. Проверьте библиотеку Kindle перед повторной отправкой.", nil

@@ -58,6 +58,7 @@ func (b *testMailbox) receive(conn net.Conn) error {
 		return err
 	}
 	reader := textproto.NewReader(bufio.NewReader(conn))
+	var recipient string
 	response := "220 test SMTP"
 	for {
 		if _, err := fmt.Fprintf(conn, "%s\r\n", response); err != nil {
@@ -72,7 +73,7 @@ func (b *testMailbox) receive(conn net.Conn) error {
 		case "EHLO", "HELO", "MAIL":
 			response = "250 OK"
 		case "RCPT":
-			b.envelope <- argument
+			recipient = argument
 			response = "250 OK"
 		case "DATA":
 			if _, err := io.WriteString(conn, "354 Go ahead\r\n"); err != nil {
@@ -89,6 +90,7 @@ func (b *testMailbox) receive(conn net.Conn) error {
 				_, err := io.WriteString(conn, "554 refused\r\n")
 				return err
 			default:
+				b.envelope <- recipient
 				b.data <- data
 				response = "250 accepted"
 			}
@@ -102,6 +104,13 @@ func (b *testMailbox) receive(conn net.Conn) error {
 }
 
 func (b *testMailbox) checkBook(t *testing.T, to, name string, book []byte) {
+	t.Helper()
+	if got := b.readBook(t, to, name); !bytes.Equal(got, book) {
+		t.Fatalf("attachment mismatch: length=%d", len(got))
+	}
+}
+
+func (b *testMailbox) readBook(t *testing.T, to, name string) []byte {
 	t.Helper()
 	if got := <-b.envelope; got != "TO:<"+to+">" {
 		t.Fatalf("unexpected envelope: %s", got)
@@ -126,10 +135,11 @@ func (b *testMailbox) checkBook(t *testing.T, to, name string, book []byte) {
 		t.Fatal("unexpected attachment headers", part.Header)
 	}
 	got, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, part))
-	if err != nil || !bytes.Equal(got, book) {
-		t.Fatalf("attachment mismatch: length=%d err=%v", len(got), err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, err := parts.NextPart(); err != io.EOF {
 		t.Fatalf("expected one attachment, got %v", err)
 	}
+	return got
 }

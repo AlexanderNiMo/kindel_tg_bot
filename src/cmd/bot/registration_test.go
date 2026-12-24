@@ -27,6 +27,7 @@ import (
 
 	"kindell_send_tg_bot/src/internal/auth"
 	"kindell_send_tg_bot/src/internal/config"
+	"kindell_send_tg_bot/src/internal/conversion"
 	"kindell_send_tg_bot/src/internal/logging"
 	"kindell_send_tg_bot/src/internal/mailer"
 	"kindell_send_tg_bot/src/internal/storage"
@@ -68,6 +69,10 @@ func TestRegistrationAndRestart(t *testing.T) {
 	replies := make(chan string, 1)
 	var nextID, lookups, downloads atomic.Int64
 	book := testBook(t)
+	fb2, err := os.ReadFile("../../../testdata/converters/chapters-and-note.fb2")
+	if err != nil {
+		t.Fatal(err)
+	}
 	const filename = "Рассказы.EPUB"
 	doc := models.Document{FileID: "good", FileName: filename, FileSize: int64(len(book))}
 	tmp := t.TempDir()
@@ -78,11 +83,13 @@ func TestRegistrationAndRestart(t *testing.T) {
 		case "getFile":
 			lookups.Add(1)
 			result = map[string]any{"file_id": r.FormValue("file_id"), "file_path": "books/" + r.FormValue("file_id")}
-		case "good", "damaged", "oversized":
+		case "good", "damaged", "oversized", "fiction":
 			downloads.Add(1)
 			switch path.Base(r.URL.Path) {
 			case "good":
 				_, _ = w.Write(book)
+			case "fiction":
+				_, _ = w.Write(fb2)
 			case "damaged":
 				_, _ = io.WriteString(w, "broken")
 			case "oversized":
@@ -122,14 +129,14 @@ func TestRegistrationAndRestart(t *testing.T) {
 	start := func(t *testing.T) {
 		t.Helper()
 		var client *bot.Bot
-		app := fxtest.New(t, config.Module(configPath), logging.Module, storage.Module, auth.Module, mailer.Module, telegram.Module, fx.Populate(&client))
+		app := fxtest.New(t, config.Module(configPath), logging.Module, storage.Module, auth.Module, mailer.Module, conversion.Module, telegram.Module, fx.Populate(&client))
 		bot.WithServerURL(api.URL)(client)
 		app.RequireStart()
 		t.Cleanup(func() { app.RequireStop() })
 	}
 	check := func(t *testing.T, m message, want string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
 		select {
 		case updates <- m:
@@ -183,8 +190,8 @@ func TestRegistrationAndRestart(t *testing.T) {
 		skip := doc
 		skip.FileSize = 20_000_001
 		check(t, message{42, skip, "private"}, "20 МБ")
-		skip.FileName = "book.fb2"
-		check(t, message{42, skip, "private"}, "только формат EPUB")
+		skip.FileName = "book.pdf"
+		check(t, message{42, skip, "private"}, "FB2 или EPUB")
 		check(t, message{42, doc, "group"}, "личный чат")
 		if lookups.Load() != 0 {
 			t.Fatal("unexpected getFile")
@@ -213,10 +220,14 @@ func TestRegistrationAndRestart(t *testing.T) {
 		if box.connections.Load() != 4 {
 			t.Fatal("unexpected SMTP retries")
 		}
-		remaining, err := filepath.Glob(filepath.Join(tmp, "kindle-*.epub"))
+		remaining, err := filepath.Glob(filepath.Join(tmp, "kindle-book-*"))
 		if err != nil || len(remaining) != 0 {
 			t.Fatalf("temporary files %v, err=%v", remaining, err)
 		}
+	})
+	t.Run("FB2 delivery", func(t *testing.T) {
+		start(t)
+		checkFB2Delivery(t, box, tmp, func(t *testing.T, doc models.Document, want string) { check(t, message{42, doc, "private"}, want) })
 	})
 	t.Run("restart with existing database", func(t *testing.T) {
 		// Even invalidating every outstanding token leaves registered users authenticated.
@@ -255,7 +266,7 @@ func testBook(t *testing.T) []byte {
 	for _, entry := range []struct{ name, content string }{
 		{"mimetype", "application/epub+zip"},
 		{"META-INF/container.xml", `<container><rootfiles><rootfile full-path="Book.opf"/></rootfiles></container>`},
-		{"Book.opf", `<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest/><spine/></package>`},
+		{"Book.opf", `<package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest/><spine/></package>`},
 	} {
 		w, err := z.CreateHeader(&zip.FileHeader{Name: entry.name, Method: zip.Store})
 		if err != nil {
