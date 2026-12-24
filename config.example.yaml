@@ -2,3 +2,8 @@ telegram:
   token: ""
 log:
   level: info
+auth:
+  # Random signing key (at least 32 bytes), or set AUTH_SIGNING_KEY.
+  signing_key: ""
+database:
+  path: data/bot.db

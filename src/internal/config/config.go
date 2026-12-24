@@ -7,12 +7,17 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
 
 type Config struct {
+	Auth struct {
+		SigningKey string `yaml:"signing_key"`
+	} `yaml:"auth"`
+	Database struct {
+		Path string `yaml:"path"`
+	} `yaml:"database"`
 	Telegram struct {
 		Token string `yaml:"token"`
 	} `yaml:"telegram"`
@@ -40,8 +45,8 @@ func Load(path string) (Config, error) {
 	if token := os.Getenv("TELEGRAM_BOT_TOKEN"); token != "" {
 		cfg.Telegram.Token = token
 	}
-	if strings.TrimSpace(cfg.Telegram.Token) == "" {
-		return Config{}, errors.New("telegram.token is required")
+	if key := os.Getenv("AUTH_SIGNING_KEY"); key != "" {
+		cfg.Auth.SigningKey = key
 	}
 	return cfg, nil
 }

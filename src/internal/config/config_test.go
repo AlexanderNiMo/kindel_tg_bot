@@ -16,7 +16,7 @@ func TestLoad(t *testing.T) {
 		{"empty env keeps YAML", document, "", "yaml-token", ""},
 		{"env overrides secret", document, "env-token", "env-token", ""},
 		{"env supplies missing secret", "log: {level: warn}", "env-token", "env-token", ""},
-		{"missing token", "telegram: {}", "", "", "telegram.token"},
+		{"admin without telegram", "log: {level: warn}", "", "", ""},
 		{"unknown key", document + "typo: bad\n", "", "", "invalid YAML"},
 		{"unknown level", "log: {level: loud}", "token", "", "log.level"},
 		{"extra document", document + "---\nsecret: accidental", "", "", "single YAML"},

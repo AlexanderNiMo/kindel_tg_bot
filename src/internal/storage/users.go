@@ -1,0 +1,19 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+)
+
+type Users struct{ db *sql.DB }
+
+func (s *Users) Registered(ctx context.Context, id int64) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE telegram_id = ?)", id).Scan(&exists)
+	return exists, err
+}
+
+func (s *Users) Register(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, "INSERT INTO users (telegram_id) VALUES (?) ON CONFLICT(telegram_id) DO NOTHING", id)
+	return err
+}
