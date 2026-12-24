@@ -142,7 +142,7 @@ func TestFBCConversion(t *testing.T) {
 		t.Skip("requires fbc v2.2.1 on PATH")
 	}
 	var client *Client
-	cfg := config.Config{Conversion: config.Conversion{MaxAttempts: 2, AttemptTimeout: time.Minute}}
+	cfg := config.Config{Conversion: config.Conversion{MaxAttempts: 1, AttemptTimeout: time.Minute}}
 	app := fx.New(fx.NopLogger, fx.Supply(cfg), Module, fx.Populate(&client))
 	if err := app.Err(); err != nil {
 		t.Fatal(err)

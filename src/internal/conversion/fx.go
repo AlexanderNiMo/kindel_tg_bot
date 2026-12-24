@@ -6,11 +6,11 @@ import (
 	"kindell_send_tg_bot/src/internal/config"
 )
 
-var Module = fx.Module("conversion", fx.Supply(fbc{}), fx.Provide(newClient))
+var Module = fx.Module("conversion", fx.Supply(fbc{}, calibre{}), fx.Provide(newClient))
 
-func newClient(cfg config.Config, primary fbc) *Client {
+func newClient(cfg config.Config, primary fbc, fallback calibre) *Client {
 	return &Client{
 		settings:   cfg.Conversion,
-		converters: []Converter{primary},
+		converters: []Converter{primary, fallback},
 	}
 }

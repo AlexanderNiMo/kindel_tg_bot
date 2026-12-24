@@ -36,19 +36,7 @@ func ValidateFB2(ctx context.Context, path string) error {
 		return errors.New("expected a regular FB2 file of at most 20 MB")
 	}
 	input := &io.LimitedReader{R: f, N: MaxSize + 1}
-	buffer := bufio.NewReader(input)
-	if prefix, _ := buffer.Peek(3); bytes.Equal(prefix, []byte("\xef\xbb\xbf")) {
-		_, _ = buffer.Discard(3)
-	}
-	decoder := xml.NewDecoder(buffer)
-	decoder.CharsetReader = func(label string, r io.Reader) (io.Reader, error) {
-		switch strings.ToLower(label) {
-		case "windows-1251", "cp1251":
-			return charmap.Windows1251.NewDecoder().Reader(r), nil
-		default:
-			return nil, fmt.Errorf("unsupported FB2 encoding %q", label)
-		}
-	}
+	decoder := NewFB2Decoder(input)
 
 	depth := 0
 	found := false
@@ -86,4 +74,22 @@ func ValidateFB2(ctx context.Context, path string) error {
 			}
 		}
 	}
+}
+
+// NewFB2Decoder reads the same encodings during validation and conversion.
+func NewFB2Decoder(input io.Reader) *xml.Decoder {
+	buffer := bufio.NewReader(input)
+	if prefix, _ := buffer.Peek(3); bytes.Equal(prefix, []byte("\xef\xbb\xbf")) {
+		_, _ = buffer.Discard(3)
+	}
+	decoder := xml.NewDecoder(buffer)
+	decoder.CharsetReader = func(label string, r io.Reader) (io.Reader, error) {
+		switch strings.ToLower(label) {
+		case "windows-1251", "cp1251":
+			return charmap.Windows1251.NewDecoder().Reader(r), nil
+		default:
+			return nil, fmt.Errorf("unsupported FB2 encoding %q", label)
+		}
+	}
+	return decoder
 }

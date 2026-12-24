@@ -3,6 +3,7 @@ module kindell_send_tg_bot
 go 1.26.0
 
 require (
+	github.com/beevik/etree v1.6.0
 	github.com/emersion/go-message v0.18.2
 	github.com/go-telegram/bot v1.27.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
