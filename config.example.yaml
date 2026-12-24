@@ -1,0 +1,4 @@
+telegram:
+  token: ""
+log:
+  level: info

@@ -1,0 +1,46 @@
+package config
+
+import (
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLoad(t *testing.T) {
+	const document = "log:\n  level: warn\ntelegram:\n  token: yaml-token\n"
+	for _, tc := range []struct {
+		name, yaml, env, wantToken, wantError string
+	}{
+		{"empty env keeps YAML", document, "", "yaml-token", ""},
+		{"env overrides secret", document, "env-token", "env-token", ""},
+		{"env supplies missing secret", "log: {level: warn}", "env-token", "env-token", ""},
+		{"missing token", "telegram: {}", "", "", "telegram.token"},
+		{"unknown key", document + "typo: bad\n", "", "", "invalid YAML"},
+		{"unknown level", "log: {level: loud}", "token", "", "log.level"},
+		{"extra document", document + "---\nsecret: accidental", "", "", "single YAML"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TELEGRAM_BOT_TOKEN", tc.env)
+			t.Setenv("LOG_LEVEL", "debug")
+			cfg, err := Load(path)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("expected error containing %q, got %v", tc.wantError, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Telegram.Token != tc.wantToken || cfg.Log.Level != slog.LevelWarn {
+				t.Fatal("incorrect token precedence or log level")
+			}
+		})
+	}
+}
