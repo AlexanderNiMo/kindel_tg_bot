@@ -64,7 +64,7 @@ func TestCalibreInput(t *testing.T) {
 
 // Run with the official Calibre on PATH. With go test -artifacts, the resulting
 // books are retained for independent EPUBCheck validation.
-func TestCalibreFallback(t *testing.T) {
+func TestCalibrePrimary(t *testing.T) {
 	if _, err := exec.LookPath("ebook-convert"); err != nil {
 		t.Skip("requires ebook-convert on PATH")
 	}
@@ -92,7 +92,7 @@ func TestCalibreFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Config{Conversion: config.Conversion{MaxAttempts: 2, AttemptTimeout: time.Minute}}
+	cfg := config.Config{Conversion: config.Conversion{MaxAttempts: 1, AttemptTimeout: time.Minute}}
 	var client *Client
 	app := fx.New(fx.NopLogger, fx.Supply(cfg, slog.Default()), Module, fx.Populate(&client))
 	if err := app.Err(); err != nil {
@@ -109,22 +109,12 @@ func TestCalibreFallback(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			stub := []byte("#!/bin/sh\necho called >> \"$FBC_MARKER\"\nexit 1\n")
-			if err := os.WriteFile(filepath.Join(dir, "fbc"), stub, 0700); err != nil {
-				t.Fatal(err)
-			}
-			marker := filepath.Join(dir, "calls")
-			t.Setenv("FBC_MARKER", marker)
-			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			in, out := filepath.Join(dir, "book.fb2"), filepath.Join(t.ArtifactDir(), tc.name+".epub")
 			if err := os.WriteFile(in, []byte(tc.input), 0600); err != nil {
 				t.Fatal(err)
 			}
 			if err := client.Convert(t.Context(), in, out); err != nil {
 				t.Fatal(err)
-			}
-			if calls, err := os.ReadFile(marker); err != nil || string(calls) != "called\n" {
-				t.Fatal("expected one primary attempt")
 			}
 			checkCalibreBook(t, out, tc.cover, tc.refs)
 		})

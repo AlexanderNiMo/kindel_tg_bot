@@ -142,8 +142,14 @@ func TestFBCConversion(t *testing.T) {
 	if _, err := exec.LookPath("fbc"); err != nil {
 		t.Skip("requires fbc v2.2.1 on PATH")
 	}
+	// Exercise the real fbc through the production fallback path on every host.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ebook-convert"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var client *Client
-	cfg := config.Config{Conversion: config.Conversion{MaxAttempts: 1, AttemptTimeout: time.Minute}}
+	cfg := config.Config{Conversion: config.Conversion{MaxAttempts: 2, AttemptTimeout: time.Minute}}
 	app := fx.New(fx.NopLogger, fx.Supply(cfg, slog.Default()), Module, fx.Populate(&client))
 	if err := app.Err(); err != nil {
 		t.Fatal(err)

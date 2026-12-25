@@ -16,13 +16,14 @@ import (
 )
 
 type SMTP struct {
-	Host     string        `yaml:"host"`
-	Port     int           `yaml:"port"`
-	TLS      string        `yaml:"tls"`
-	From     string        `yaml:"from"`
-	Username string        `yaml:"username"`
-	Password string        `yaml:"password"`
-	Timeout  time.Duration `yaml:"timeout"`
+	MaxAlbumBytes int64         `yaml:"max_album_bytes"`
+	Host          string        `yaml:"host"`
+	Port          int           `yaml:"port"`
+	TLS           string        `yaml:"tls"`
+	From          string        `yaml:"from"`
+	Username      string        `yaml:"username"`
+	Password      string        `yaml:"password"`
+	Timeout       time.Duration `yaml:"timeout"`
 }
 
 type Download struct {
@@ -32,9 +33,17 @@ type Download struct {
 	MaxBackoff     time.Duration `yaml:"max_backoff"`
 }
 
+type OnlineMetadata struct {
+	Enabled       bool          `yaml:"enabled"`
+	Timeout       time.Duration `yaml:"timeout"`
+	DownloadCover bool          `yaml:"download_cover"`
+	Plugins       []string      `yaml:"plugins"`
+}
+
 type Conversion struct {
-	MaxAttempts    int           `yaml:"max_attempts"`
-	AttemptTimeout time.Duration `yaml:"attempt_timeout"`
+	OnlineMetadata OnlineMetadata `yaml:"online_metadata"`
+	MaxAttempts    int            `yaml:"max_attempts"`
+	AttemptTimeout time.Duration  `yaml:"attempt_timeout"`
 }
 
 type Proxy struct {
@@ -69,8 +78,9 @@ type Config struct {
 		Path string `yaml:"path"`
 	} `yaml:"database"`
 	Telegram struct {
-		Token string `yaml:"token"`
-		Proxy Proxy  `yaml:"proxy"`
+		AlbumWait time.Duration `yaml:"album_wait"`
+		Token     string        `yaml:"token"`
+		Proxy     Proxy         `yaml:"proxy"`
 	} `yaml:"telegram"`
 	Log struct {
 		Level slog.Level `yaml:"level"`
@@ -86,9 +96,11 @@ func Load(path string) (Config, error) {
 	}
 
 	cfg := Config{
-		Conversion: Conversion{MaxAttempts: 2, AttemptTimeout: time.Minute},
+		SMTP:       SMTP{MaxAlbumBytes: 50_000_000},
+		Conversion: Conversion{MaxAttempts: 2, AttemptTimeout: time.Minute, OnlineMetadata: OnlineMetadata{Enabled: true, Timeout: 10 * time.Second, DownloadCover: true, Plugins: []string{"Google"}}},
 		Download:   Download{MaxAttempts: 20, AttemptTimeout: 5 * time.Minute, InitialBackoff: time.Second, MaxBackoff: time.Minute},
 	}
+	cfg.Telegram.AlbumWait = 2 * time.Second
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&cfg); err != nil {
@@ -123,11 +135,20 @@ func Load(path string) (Config, error) {
 	if password := os.Getenv("SMTP_PASSWORD"); password != "" {
 		cfg.SMTP.Password = password
 	}
+	if cfg.Telegram.AlbumWait <= 0 {
+		return Config{}, errors.New("telegram.album_wait must be positive")
+	}
+	if cfg.SMTP.MaxAlbumBytes <= 0 {
+		return Config{}, errors.New("smtp.max_album_bytes must be positive")
+	}
 	if cfg.Download.MaxAttempts < 1 || cfg.Download.AttemptTimeout <= 0 || cfg.Download.InitialBackoff <= 0 {
 		return Config{}, errors.New("download.max_attempts, download.attempt_timeout and download.initial_backoff must be positive")
 	}
 	if cfg.Download.MaxBackoff < cfg.Download.InitialBackoff {
 		return Config{}, errors.New("download.max_backoff must be at least download.initial_backoff")
+	}
+	if cfg.Conversion.OnlineMetadata.Enabled && cfg.Conversion.OnlineMetadata.Timeout <= 0 {
+		return Config{}, errors.New("conversion.online_metadata.timeout must be positive")
 	}
 	if cfg.Conversion.MaxAttempts < 1 || cfg.Conversion.AttemptTimeout <= 0 {
 		return Config{}, errors.New("conversion.max_attempts and conversion.attempt_timeout must be positive")

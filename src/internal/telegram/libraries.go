@@ -184,7 +184,7 @@ func (h *commands) handleSelection(ctx context.Context, client *bot.Bot, q *mode
 	to, text, err := h.kindleAddress(ctx, q.From.ID)
 	if err == nil && text == "" {
 		name := strings.NewReplacer("/", "-", "\\", "-").Replace(label(selected.Title, 80)) + selected.Extension
-		text, err = h.deliverBook(ctx, to, name, selected.Library, "Не удалось скачать книгу из библиотеки.", selected.Download)
+		text, err = h.deliverBooks(ctx, to, []bookSource{{name, selected.Library, "Не удалось скачать книгу из библиотеки.", selected.Download}})
 	}
 	if err != nil {
 		h.logger.ErrorContext(ctx, "OPDS delivery failed", "library", selected.Library, "error", err)

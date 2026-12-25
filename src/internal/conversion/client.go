@@ -68,6 +68,21 @@ func (c *Client) Convert(ctx context.Context, inputPath, outputPath string) erro
 		}
 
 		if err == nil {
+			if _, primary := converter.(calibre); primary && c.settings.OnlineMetadata.Enabled {
+				enriched := filepath.Join(workDir, "online.epub")
+				updated, lookupErr := enrichOnline(ctx, c.settings.OnlineMetadata, inputPath, staged, enriched)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if lookupErr != nil {
+					c.logger.WarnContext(ctx, "Online metadata unavailable", "error", lookupErr)
+				} else if updated {
+					staged = enriched
+					c.logger.InfoContext(ctx, "Book enriched with online metadata")
+				} else {
+					c.logger.DebugContext(ctx, "No matching online metadata to add")
+				}
+			}
 			if err := os.Rename(staged, outputPath); err != nil {
 				return fmt.Errorf("publish converted EPUB: %w", err)
 			}
@@ -95,6 +110,13 @@ func (c *Client) attempt(parent context.Context, converter Converter, input, out
 	if err != nil {
 		return err
 	}
+	if err := validateConverted(output); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+func validateConverted(output string) (err error) {
 	f, err := os.Open(output)
 	if err != nil {
 		return err
@@ -107,5 +129,5 @@ func (c *Client) attempt(parent context.Context, converter Converter, input, out
 	if err := epub.Validate3(f, info.Size()); err != nil {
 		return fmt.Errorf("validate converted EPUB: %w", err)
 	}
-	return ctx.Err()
+	return nil
 }

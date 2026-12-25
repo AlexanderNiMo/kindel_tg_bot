@@ -15,7 +15,7 @@ import (
 
 // Use installed converters when available. On a Go-only development machine
 // the two command adapters produce a known EPUB so the full mail path still runs.
-func checkFB2Delivery(t *testing.T, box *testMailbox, tmp string, send func(*testing.T, models.Document, string)) {
+func installTestConverters(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
 	calls := filepath.Join(bin, "calls")
@@ -39,16 +39,22 @@ func checkFB2Delivery(t *testing.T, box *testMailbox, tmp string, send func(*tes
 		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return calls
+}
+
+func checkFB2Delivery(t *testing.T, box *testMailbox, tmp string, send func(*testing.T, models.Document, string)) {
+	t.Helper()
+	calls := installTestConverters(t)
 	for _, tc := range []struct {
-		name, id, failFBC, failCalibre, smtp, reply, calls string
+		name, id, failCalibre, failFBC, smtp, reply, calls string
 		connections                                        int32
 	}{
-		{"primary", "fiction", "0", "0", "accept", "Письмо отправлено", "fbc", 1},
-		{"fallback", "fiction", "1", "0", "accept", "Письмо отправлено", "fbc ebook-convert", 1},
-		{"both failed", "fiction", "1", "1", "accept", "Не удалось преобразовать FB2", "fbc ebook-convert", 0},
+		{"primary", "fiction", "0", "0", "accept", "Письмо отправлено", "ebook-convert", 1},
+		{"fallback", "fiction", "1", "0", "accept", "Письмо отправлено", "ebook-convert fbc", 1},
+		{"both failed", "fiction", "1", "1", "accept", "Не удалось преобразовать FB2", "ebook-convert fbc", 0},
 		{"renamed EPUB", "good", "0", "0", "accept", "Не удалось проверить FB2", "", 0},
-		{"SMTP rejection", "fiction", "0", "0", "reject", "Не удалось отправить письмо", "fbc", 1},
-		{"lost SMTP acknowledgement", "fiction", "1", "0", "drop", "не подтвердил", "fbc ebook-convert", 1},
+		{"SMTP rejection", "fiction", "0", "0", "reject", "Не удалось отправить письмо", "ebook-convert", 1},
+		{"lost SMTP acknowledgement", "fiction", "1", "0", "drop", "не подтвердил", "ebook-convert fbc", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("FAIL_FBC", tc.failFBC)
@@ -61,7 +67,7 @@ func checkFB2Delivery(t *testing.T, box *testMailbox, tmp string, send func(*tes
 			send(t, models.Document{FileID: tc.id, FileName: "Подборка/Рассказы.Fb2"}, tc.reply)
 			trace, err := os.ReadFile(calls)
 			if err != nil || strings.Join(strings.Fields(string(trace)), " ") != tc.calls {
-				t.Fatalf("converter calls %q, err=%v", trace, err)
+				t.Fatalf("converter calls %q, want %q, err=%v", trace, tc.calls, err)
 			}
 			if n := box.connections.Load() - before; n != tc.connections {
 				t.Fatalf("SMTP connections: got %d, want %d", n, tc.connections)

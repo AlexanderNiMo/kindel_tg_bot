@@ -14,7 +14,7 @@ var Module = fx.Module("telegram",
 	fx.Invoke(registerLifecycle),
 )
 
-func registerLifecycle(lifecycle fx.Lifecycle, client *bot.Bot, logger *slog.Logger) {
+func registerLifecycle(lifecycle fx.Lifecycle, client *bot.Bot, h *commands, logger *slog.Logger) {
 	var cancel context.CancelFunc
 	done := make(chan struct{})
 	lifecycle.Append(fx.Hook{
@@ -26,7 +26,14 @@ func registerLifecycle(lifecycle fx.Lifecycle, client *bot.Bot, logger *slog.Log
 			cancel = stop
 			go func() {
 				defer close(done)
+				workerDone := make(chan struct{})
+				go func() {
+					defer close(workerDone)
+					h.documents.run(pollCtx, func(a album) { h.deliverAlbum(pollCtx, client, a) })
+				}()
 				client.Start(pollCtx)
+				stop()
+				<-workerDone
 			}()
 			logger.Info("Telegram polling started")
 			return nil

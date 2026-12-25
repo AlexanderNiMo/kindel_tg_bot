@@ -34,7 +34,7 @@ RUN chmod -R a+rX /out/calibre/resources/locales
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates fonts-dejavu-core libasound2t64 libdbus-1-3 libegl1 libfontconfig1 \
-        libgl1 libnss3 libopengl0 libxcb-cursor0 libxcomposite1 libxi6 libxkbcommon0 \
+        libgl1 libnss3 libopengl0 libxcb-cursor0 libxcomposite1 libxdamage1 libxfixes3 libxi6 libxkbfile1 libxkbcommon0 \
         libxkbcommon-x11-0 libxrandr2 libxtst6 \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 65532 -g 65532 /app/data /home/bot

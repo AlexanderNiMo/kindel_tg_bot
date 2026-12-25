@@ -42,7 +42,7 @@ func TestBacklinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "result.epub")
-	if err := addNoteBacklinks(t.Context(), raw, out, map[string]bool{"n": true}); err != nil {
+	if err := finishCalibreBook(t.Context(), raw, out, calibreInput{notes: map[string]bool{"n": true}}); err != nil {
 		t.Fatal(err)
 	}
 	reader, err := zip.OpenReader(out)

@@ -80,6 +80,7 @@ func TestConversionSettings(t *testing.T) {
 		{"{}", 2, time.Minute},
 		{"conversion: {max_attempts: 1, attempt_timeout: 7s}", 1, 7 * time.Second},
 		{"conversion: {max_attempts: 0}", 0, 0},
+		{"conversion: {online_metadata: {enabled: true, timeout: 0s}}", 0, 0},
 		{"conversion: {attempt_timeout: -1s}", 0, 0},
 	} {
 		path := filepath.Join(t.TempDir(), "config.yaml")

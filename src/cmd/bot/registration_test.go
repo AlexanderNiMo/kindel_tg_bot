@@ -26,9 +26,17 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"go.uber.org/fx"
 	"go.uber.org/fx/fxtest"
+
+	"kindell_send_tg_bot/src/internal/epub"
 )
 
 type bookSelection string
+
+type albumItem struct {
+	group string
+	id    int
+	doc   models.Document
+}
 
 type message struct {
 	user     int
@@ -40,6 +48,7 @@ func TestRegistrationAndRestart(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "bot.yaml")
 	dbPath := filepath.Join(t.TempDir(), "bot.db")
 	cfg := fmt.Sprintf("database: {path: %q}\nauth: {signing_key: %q}\n", dbPath, strings.Repeat("x", 32))
+	cfg += "conversion: {online_metadata: {enabled: false}}\n"
 	cfg += "download: {initial_backoff: 1ms}\n"
 	box := openMailbox(t)
 	cfg += fmt.Sprintf("smtp: {host: 127.0.0.1, port: %d, tls: none, from: sender@example.org, timeout: 5s}\n", box.port)
@@ -114,6 +123,10 @@ func TestRegistrationAndRestart(t *testing.T) {
 				switch payload := m.payload.(type) {
 				case string:
 					incoming["text"] = payload
+				case albumItem:
+					incoming["media_group_id"] = payload.group
+					incoming["message_id"] = payload.id
+					incoming["document"] = payload.doc
 				case models.Document:
 					incoming["document"] = payload
 				}
@@ -275,6 +288,43 @@ func TestRegistrationAndRestart(t *testing.T) {
 		t.Setenv("TELEGRAM_PROXY_PASSWORD", "test-password")
 		start(t, cfgPath, "http://"+host)
 		checkFB2Delivery(t, box, tmp, func(t *testing.T, doc models.Document, want string) { check(t, message{42, doc, "private"}, want) })
+	})
+	t.Run("album delivers one message with all EPUB attachments", func(t *testing.T) {
+		installTestConverters(t)
+		start(t, configPath, api.URL)
+		before := box.connections.Load()
+		box.mode.Store("accept")
+		first := message{42, albumItem{"books", 22, models.Document{FileName: "Рассказы.fb2", FileID: "fiction"}}, "private"}
+		updates <- first
+		updates <- first
+		check(t, message{42, albumItem{"books", 21, doc}, "private"}, "Книг во вложении: 2")
+		got := box.readBooks(t, "changed@kindle.com", filename, "Рассказы (2).epub")
+		if !bytes.Equal(got[0], book) {
+			t.Fatal("original EPUB changed")
+		}
+		if err := epub.Validate3(bytes.NewReader(got[1]), int64(len(got[1]))); err != nil {
+			t.Fatal(err)
+		}
+		updates <- message{42, albumItem{"broken", 31, doc}, "private"}
+		check(t, message{42, albumItem{"broken", 32, models.Document{FileName: "broken.epub", FileID: "damaged"}}, "private"}, "Книга 2 из 2. Не удалось проверить EPUB")
+		if box.connections.Load() != before+1 {
+			t.Fatal("unexpected SMTP transaction count")
+		}
+	})
+	t.Run("album exceeding encoded message limit", func(t *testing.T) {
+		cfgPath := filepath.Join(t.TempDir(), "small.yaml")
+		// The raw books fit. Base64 and the MIME envelope exceed the configured budget.
+		limited := strings.Replace(cfg, "smtp: {", fmt.Sprintf("smtp: {max_album_bytes: %d, ", 2*len(book)), 1)
+		if err := os.WriteFile(cfgPath, []byte(limited), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start(t, cfgPath, api.URL)
+		box.mode.Store("abort")
+		updates <- message{42, albumItem{"large", 41, doc}, "private"}
+		check(t, message{42, albumItem{"large", 42, doc}, "private"}, "Разделите книги")
+		if len(box.data) != 0 {
+			t.Fatal("oversized message accepted")
+		}
 	})
 	t.Run("OPDS search and Kindle delivery", func(t *testing.T) {
 		box.mode.Store("accept")

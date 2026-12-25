@@ -22,9 +22,10 @@ import (
 	"kindell_send_tg_bot/src/internal/storage"
 )
 
-const accessGranted = "Доступ активен. Чтобы задать или изменить Kindle-адрес, отправьте /email reader@kindle.com."
+const accessGranted = "Доступ активен. Чтобы задать или изменить Kindle-адрес, отправьте /email reader@kindle.com. Несколько книг можно отправить одним альбомом."
 
 type commands struct {
+	documents      documentQueue
 	catalogs       *opds.Client
 	picks          selections
 	downloads      *http.Client
@@ -36,21 +37,26 @@ type commands struct {
 	logger         *slog.Logger
 }
 
-func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens *auth.Tokens, sender *mailer.Sender, converter *conversion.Client, catalogs *opds.Client) (*bot.Bot, error) {
+func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens *auth.Tokens, sender *mailer.Sender, converter *conversion.Client, catalogs *opds.Client) (*bot.Bot, *commands, error) {
 	if strings.TrimSpace(cfg.Telegram.Token) == "" {
-		return nil, errors.New("telegram.token is required")
+		return nil, nil, errors.New("telegram.token is required")
 	}
 	transport, err := httpproxy.NewTransport(cfg.Telegram.Proxy)
 	if err != nil {
-		return nil, fmt.Errorf("telegram: %w", err)
+		return nil, nil, fmt.Errorf("telegram: %w", err)
 	}
 	downloads := &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	logger = logger.With("component", "telegram")
-	h := commands{catalogs: catalogs, picks: selections{users: make(map[int64]searchResults)}, downloads: downloads, downloadPolicy: cfg.Download, users: users, tokens: tokens, logger: logger, sender: sender, converter: converter}
-	return bot.New(cfg.Telegram.Token,
+	h := &commands{
+		documents: documentQueue{quiet: cfg.Telegram.AlbumWait, incoming: make(chan documentUpdate)},
+		picks:     selections{users: make(map[int64]searchResults)},
+		catalogs:  catalogs, downloads: downloads, downloadPolicy: cfg.Download,
+		users: users, tokens: tokens, logger: logger, sender: sender, converter: converter,
+	}
+	client, err := bot.New(cfg.Telegram.Token,
 		bot.WithHTTPClient(time.Minute, &http.Client{Transport: transport, Timeout: time.Minute}),
 		bot.WithSkipGetMe(), // Checked by the Fx start hook.
 		bot.WithNotAsyncHandlers(),
@@ -58,6 +64,7 @@ func newBot(cfg config.Config, logger *slog.Logger, users *storage.Users, tokens
 		bot.WithDefaultHandler(h.handle),
 		bot.WithErrorsHandler(func(err error) { logger.Error("Telegram polling failed", "error", telegramError("polling", err)) }),
 	)
+	return client, h, err
 }
 
 func (h *commands) handle(ctx context.Context, client *bot.Bot, update *models.Update) {
@@ -83,7 +90,10 @@ func (h *commands) handle(ctx context.Context, client *bot.Bot, update *models.U
 	if m.Chat.Type == models.ChatTypePrivate {
 		var err error
 		if m.Document != nil {
-			text, err = h.sendDocument(ctx, client, m.From.ID, m.Document)
+			text = h.documents.submit(ctx, m)
+			if text == "" {
+				return
+			}
 		} else if command == "/libraries" || command == "/search" || command == "/author" {
 			text, keyboard, err = h.libraryCommand(ctx, m.From.ID, command, argument)
 		} else {
@@ -103,6 +113,22 @@ func (h *commands) handle(ctx context.Context, client *bot.Bot, update *models.U
 	_, err := client.SendMessage(ctx, params)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "Telegram reply failed", "update_id", update.ID, "error", telegramError("sendMessage", err))
+	}
+}
+
+func (h *commands) deliverAlbum(ctx context.Context, client *bot.Bot, a album) {
+	text, err := h.sendDocuments(ctx, client, a.key.user, a.documents())
+	if err != nil {
+		h.logger.ErrorContext(ctx, "Handling Telegram update failed", "document_count", len(a.docs), "error", err)
+		if text == "" {
+			text = "База данных недоступна. Попробуйте позже."
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if _, err := client.SendMessage(ctx, &bot.SendMessageParams{ChatID: a.key.chat, Text: text}); err != nil {
+		h.logger.ErrorContext(ctx, "Telegram reply failed", "error", telegramError("sendMessage", err))
 	}
 }
 

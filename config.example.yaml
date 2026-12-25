@@ -1,4 +1,5 @@
 telegram:
+  album_wait: 2s # collect documents until the album has been quiet for this long
   token: ""
   proxy:
     url: "" # e.g. socks5://proxy.example.org:1080
@@ -12,6 +13,7 @@ auth:
 database:
   path: data/bot.db
 smtp:
+  max_album_bytes: 50000000 # complete MIME message for a Telegram album
   host: smtp.example.org
   port: 587
   tls: starttls # starttls, implicit, or none (unauthenticated relay)
@@ -25,6 +27,11 @@ download:
   initial_backoff: 1s
   max_backoff: 60s
 conversion:
+  online_metadata:
+    enabled: true
+    timeout: 10s
+    download_cover: true
+    plugins: [Google] # Calibre metadata source plugins
   max_attempts: 2
   attempt_timeout: 1m
 opds:

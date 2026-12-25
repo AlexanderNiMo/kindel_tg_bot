@@ -13,6 +13,7 @@ import (
 	"github.com/beevik/etree"
 
 	"kindell_send_tg_bot/src/internal/diagnostic"
+	"kindell_send_tg_bot/src/internal/epub"
 )
 
 // Calibre splits chapters into XHTML files and resolves links before it writes the
@@ -36,12 +37,38 @@ type citation struct {
 	note fragment
 }
 
-func addNoteBacklinks(ctx context.Context, input, output string, notes map[string]bool) (err error) {
+func finishCalibreBook(ctx context.Context, input, output string, meta calibreInput) (err error) {
 	z, err := zip.OpenReader(input)
 	if err != nil {
 		return err
 	}
 	defer diagnostic.Close(z, "close Calibre EPUB", &err)
+	changed := map[string]*etree.Document{}
+	if meta.metadata.available() {
+		name, data, err := epub.ReadPackage(&z.Reader)
+		if err != nil {
+			return err
+		}
+		doc := etree.NewDocument()
+		if err := doc.ReadFromBytes(data); err != nil {
+			return fmt.Errorf("decode Calibre package: %w", err)
+		}
+		if meta.metadata.enrich(doc) {
+			changed[name] = doc
+		}
+	}
+	if len(meta.notes) > 0 {
+		if err := addNoteBacklinks(ctx, z.File, meta.notes, changed); err != nil {
+			return err
+		}
+	}
+	if len(changed) == 0 {
+		return os.Rename(input, output)
+	}
+	return writeBook(ctx, z.File, changed, nil, output)
+}
+
+func addNoteBacklinks(ctx context.Context, files []*zip.File, notes map[string]bool, changed map[string]*etree.Document) error {
 	docs := map[string]*etree.Document{}
 	anchors := map[fragment]*etree.Element{}
 	type linkDestination struct {
@@ -50,7 +77,7 @@ func addNoteBacklinks(ctx context.Context, input, output string, notes map[strin
 	}
 	existing := map[linkDestination]bool{}
 	var citations []citation
-	for _, f := range z.File {
+	for _, f := range files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -85,7 +112,6 @@ func addNoteBacklinks(ctx context.Context, input, output string, notes map[strin
 			}
 		}
 	}
-	changed := map[string]*etree.Document{}
 	groups := map[fragment]*etree.Element{}
 	seq := 0
 	for _, ref := range citations {
@@ -133,10 +159,7 @@ func addNoteBacklinks(ctx context.Context, input, output string, notes map[strin
 		a.SetText("↩")
 		changed[ref.note.file] = docs[ref.note.file]
 	}
-	if len(changed) == 0 {
-		return os.Rename(input, output)
-	}
-	return writeBook(ctx, z.File, changed, output)
+	return nil
 }
 
 func inNavigation(el *etree.Element) bool {
@@ -149,7 +172,7 @@ func inNavigation(el *etree.Element) bool {
 }
 
 // Copy untouched entries verbatim, including the first, uncompressed mimetype.
-func writeBook(ctx context.Context, files []*zip.File, changed map[string]*etree.Document, output string) (err error) {
+func writeBook(ctx context.Context, files []*zip.File, changed map[string]*etree.Document, extra map[string][]byte, output string) (err error) {
 	f, err := os.Create(output)
 	if err != nil {
 		return err
@@ -182,6 +205,15 @@ func writeBook(ctx context.Context, files []*zip.File, changed map[string]*etree
 			return err
 		}
 		if _, err := doc.WriteTo(dst); err != nil {
+			return err
+		}
+	}
+	for name, data := range extra {
+		dst, err := w.Create(name)
+		if err != nil {
+			return err
+		}
+		if _, err := dst.Write(data); err != nil {
 			return err
 		}
 	}

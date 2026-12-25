@@ -46,6 +46,9 @@ func (s *Sender) failure(ctx context.Context, stage string, err error) error {
 }
 
 func failureReason(ctx context.Context, err error) string {
+	if errors.Is(err, ErrMessageTooLarge) {
+		return ErrMessageTooLarge.Error()
+	}
 	if ctx.Err() != nil {
 		return ctx.Err().Error()
 	}

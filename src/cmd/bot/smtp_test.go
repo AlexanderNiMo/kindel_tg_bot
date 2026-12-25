@@ -132,6 +132,9 @@ func (b *testMailbox) receive(conn net.Conn) error {
 				return err
 			}
 			data, err := reader.ReadDotBytes()
+			if err == io.ErrUnexpectedEOF && b.mode.Load() == "abort" {
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -164,6 +167,11 @@ func (b *testMailbox) checkBook(t *testing.T, to, name string, book []byte) {
 
 func (b *testMailbox) readBook(t *testing.T, to, name string) []byte {
 	t.Helper()
+	return b.readBooks(t, to, name)[0]
+}
+
+func (b *testMailbox) readBooks(t *testing.T, to string, names ...string) [][]byte {
+	t.Helper()
 	if got := <-b.envelope; got != "TO:<"+to+">" {
 		t.Fatalf("unexpected envelope: %s", got)
 	}
@@ -179,19 +187,23 @@ func (b *testMailbox) readBook(t *testing.T, to, name string) []byte {
 		t.Fatal(err)
 	}
 	parts := multipart.NewReader(m.Body, params["boundary"])
-	part, err := parts.NextPart()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if part.FileName() != name || part.Header.Get("Content-Type") != "application/epub+zip" {
-		t.Fatal("unexpected attachment headers", part.Header)
-	}
-	got, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, part))
-	if err != nil {
-		t.Fatal(err)
+	var contents [][]byte
+	for _, name := range names {
+		part, err := parts.NextPart()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if part.FileName() != name || part.Header.Get("Content-Type") != "application/epub+zip" {
+			t.Fatal("unexpected attachment headers", part.Header)
+		}
+		got, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, part))
+		if err != nil {
+			t.Fatal(err)
+		}
+		contents = append(contents, got)
 	}
 	if _, err := parts.NextPart(); err != io.EOF {
-		t.Fatalf("expected one attachment, got %v", err)
+		t.Fatalf("unexpected extra attachment, err=%v", err)
 	}
-	return got
+	return contents
 }

@@ -38,29 +38,9 @@ func validate(r io.ReaderAt, size int64, requireVersion3 bool) error {
 		return errors.New("invalid EPUB mimetype")
 	}
 
-	container, err := readEntry(archive, "META-INF/container.xml", 1<<20)
+	_, data, err := ReadPackage(archive)
 	if err != nil {
-		return fmt.Errorf("read EPUB container.xml: %w", err)
-	}
-	var index struct {
-		XMLName xml.Name `xml:"container"`
-		Roots   []struct {
-			Path string `xml:"full-path,attr"`
-		} `xml:"rootfiles>rootfile"`
-	}
-	if err := decodeXML(container, &index); err != nil {
-		return fmt.Errorf("decode EPUB container.xml: %w", err)
-	}
-	if len(index.Roots) == 0 {
-		return errors.New("missing EPUB rootfile")
-	}
-	name := index.Roots[0].Path
-	if !fs.ValidPath(name) || name == "." || strings.Contains(name, "\\") {
-		return errors.New("invalid EPUB rootfile path")
-	}
-	data, err := readEntry(archive, name, 8<<20)
-	if err != nil {
-		return fmt.Errorf("read EPUB package: %w", err)
+		return err
 	}
 	var pkg struct {
 		XMLName xml.Name `xml:"package"`
@@ -73,6 +53,35 @@ func validate(r io.ReaderAt, size int64, requireVersion3 bool) error {
 		return errors.New("expected EPUB 3 package")
 	}
 	return nil
+}
+
+// ReadPackage locates the default package via the container and bounds the XML size.
+func ReadPackage(archive *zip.Reader) (string, []byte, error) {
+	container, err := readEntry(archive, "META-INF/container.xml", 1<<20)
+	if err != nil {
+		return "", nil, fmt.Errorf("read EPUB container.xml: %w", err)
+	}
+	var index struct {
+		XMLName xml.Name `xml:"container"`
+		Roots   []struct {
+			Path string `xml:"full-path,attr"`
+		} `xml:"rootfiles>rootfile"`
+	}
+	if err := decodeXML(container, &index); err != nil {
+		return "", nil, fmt.Errorf("decode EPUB container.xml: %w", err)
+	}
+	if len(index.Roots) == 0 {
+		return "", nil, errors.New("missing EPUB rootfile")
+	}
+	name := index.Roots[0].Path
+	if !fs.ValidPath(name) || name == "." || strings.Contains(name, "\\") {
+		return "", nil, errors.New("invalid EPUB rootfile path")
+	}
+	data, err := readEntry(archive, name, 8<<20)
+	if err != nil {
+		return "", nil, fmt.Errorf("read EPUB package: %w", err)
+	}
+	return name, data, nil
 }
 
 func readEntry(archive *zip.Reader, name string, limit int64) (data []byte, err error) {

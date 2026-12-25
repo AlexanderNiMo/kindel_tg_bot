@@ -14,7 +14,7 @@ func TestSMTPFailurePreservesCauseAndMIMEStep(t *testing.T) {
 	var output bytes.Buffer
 	sender := Sender{logger: slog.New(slog.NewJSONHandler(&output, nil))}
 	cause := errors.New("private-address@kindle.com")
-	err := writeMessage(t.Context(), &bytes.Buffer{}, "from@example.org", "to@kindle.com", "private.epub", iotest.ErrReader(cause))
+	err := writeMessage(t.Context(), &bytes.Buffer{}, "from@example.org", "to@kindle.com", []Attachment{{"private.epub", iotest.ErrReader(cause)}})
 	if err == nil {
 		t.Fatal("expected attachment read error")
 	}

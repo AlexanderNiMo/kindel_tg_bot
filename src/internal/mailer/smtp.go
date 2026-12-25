@@ -49,7 +49,7 @@ func newSender(cfg config.Config, logger *slog.Logger) (*Sender, error) {
 
 func (s *Sender) From() string { return s.cfg.From }
 
-func (s *Sender) Send(ctx context.Context, to, filename string, book io.Reader) error {
+func (s *Sender) Send(ctx context.Context, to string, books []Attachment) error {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
 	var dialer net.Dialer
@@ -89,6 +89,14 @@ func (s *Sender) Send(ctx context.Context, to, filename string, book io.Reader) 
 			return s.failure(ctx, "auth", err)
 		}
 	}
+	limit := s.cfg.MaxAlbumBytes
+	if len(books) > 1 {
+		if ok, value := client.Extension("SIZE"); ok {
+			if n, err := strconv.ParseInt(value, 10, 64); err == nil && n > 0 {
+				limit = min(limit, n)
+			}
+		}
+	}
 	if err := client.Mail(s.cfg.From); err != nil {
 		return s.failure(ctx, "mail_from", err)
 	}
@@ -99,7 +107,11 @@ func (s *Sender) Send(ctx context.Context, to, filename string, book io.Reader) 
 	if err != nil {
 		return s.failure(ctx, "data", err)
 	}
-	if err := writeMessage(ctx, data, s.cfg.From, to, filename, book); err != nil {
+	var out io.Writer = data
+	if len(books) > 1 {
+		out = &limitedMessageWriter{out: data, remaining: limit}
+	}
+	if err := writeMessage(ctx, out, s.cfg.From, to, books); err != nil {
 		return s.failure(ctx, "write_message", err) // Abort the connection before ending DATA.
 	}
 	if err := data.Close(); err != nil {

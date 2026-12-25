@@ -53,18 +53,19 @@ func (calibre) Convert(ctx context.Context, input, output string) (err error) {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("ebook-convert: %w", err)
 	}
-	if len(meta.notes) == 0 {
+	if len(meta.notes) == 0 && !meta.metadata.available() {
 		return os.Rename(raw, output)
 	}
-	if err := addNoteBacklinks(ctx, raw, output, meta.notes); err != nil {
-		return fmt.Errorf("restore Calibre note backlinks: %w", err)
+	if err := finishCalibreBook(ctx, raw, output, meta); err != nil {
+		return fmt.Errorf("finish Calibre EPUB: %w", err)
 	}
 	return nil
 }
 
 type calibreInput struct {
-	cover string
-	notes map[string]bool
+	metadata fb2Metadata
+	cover    string
+	notes    map[string]bool
 }
 
 const xlink = "http://www.w3.org/1999/xlink"
@@ -92,14 +93,18 @@ func readCalibreInput(ctx context.Context, r io.Reader, dir string) (calibreInpu
 			switch {
 			case depth == 1 && el.Name.Local == "description":
 				var desc struct {
-					Image struct {
-						Href string `xml:"http://www.w3.org/1999/xlink href,attr"`
-					} `xml:"title-info>coverpage>image"`
+					Title struct {
+						fb2Metadata
+						Image struct {
+							Href string `xml:"http://www.w3.org/1999/xlink href,attr"`
+						} `xml:"coverpage>image"`
+					} `xml:"title-info"`
 				}
 				if err := dec.DecodeElement(&desc, &el); err != nil {
 					return result, err
 				}
-				if href := desc.Image.Href; href != "" {
+				result.metadata = desc.Title.fb2Metadata
+				if href := desc.Title.Image.Href; href != "" {
 					if !strings.HasPrefix(href, "#") || len(href) == 1 {
 						return result, errors.New("expected an embedded FB2 cover")
 					}
